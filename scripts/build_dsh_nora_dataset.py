@@ -346,7 +346,7 @@ def main() -> int:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path("/home/chase/.gemini/antigravity-cli/brain/8dae0695-ec4f-4680-9c3f-97e168ede018/scratch/dsh-searchreader-native-v1"),
+        default=PROJECT_ROOT / "data" / "dsh-searchreader-native-v1",
     )
     parser.add_argument("--max-ctx", type=int, default=20480)
     args = parser.parse_args()

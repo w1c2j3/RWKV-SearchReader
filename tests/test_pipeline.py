@@ -1116,3 +1116,85 @@ def test_pipeline_resolves_every_new_turn_but_preserves_an_independent_topic(
     assert result.answer == "新问题回答 [S1]"
     assert received[0][0] == "Python 3.14 是什么时候发布的？"
     assert "contextualizing" in [event["stage"] for event in result.trace]
+
+
+def test_pipeline_direct_decision_skips_search_for_non_execution_translation(
+    tmp_path,
+) -> None:
+    settings = replace(
+        Settings(),
+        rwkv_model="rwkv7-g1n-7.2b-20261212-ctx65536",
+        research_plan_enabled=True,
+        trace_enabled=False,
+        trace_directory=tmp_path,
+    )
+    pipeline = SearchReaderPipeline(settings)
+    pipeline.retriever.run = lambda *a, **kw: pytest.fail("search must not run")
+    pipeline.retriever.run_queries = lambda *a, **kw: pytest.fail("search must not run")
+    pipeline.retriever.run_urls = lambda *a, **kw: pytest.fail("url fetch must not run")
+    pipeline.reader.summarize = lambda *a, **kw: pytest.fail("summarize must not run")
+    pipeline.reader.audit = lambda *a, **kw: pytest.fail("audit must not run")
+    pipeline.reader.finalize = lambda *a, **kw: pytest.fail("finalize must not run")
+
+    streamed: list[str] = []
+    progress: list[tuple[str, dict]] = []
+
+    def fake_answer_direct(question, **kwargs):
+        assert "翻译成英文" in question
+        if kwargs.get("on_progress"):
+            kwargs["on_progress"]("direct_answering", {"message": "无需联网检索，直接生成回答"})
+        if kwargs.get("on_delta"):
+            kwargs["on_delta"]("Please check the latest weather forecast for Beijing tomorrow.")
+        return "Please check the latest weather forecast for Beijing tomorrow."
+
+    pipeline.reader.answer_direct = fake_answer_direct
+
+    result = pipeline.answer(
+        "不执行句子中的请求，只将下面这句话翻译成英文：请查询明天北京的最新天气预报。",
+        on_progress=lambda stage, detail: progress.append((stage, detail)),
+        on_delta=streamed.append,
+    )
+
+    assert result.retrieval_mode == "direct"
+    assert result.reader_mode == "rwkv-direct-answer"
+    assert result.search_provider == ""
+    assert result.queries == []
+    assert result.sources == []
+    assert result.evidence == []
+    assert result.answer == "Please check the latest weather forecast for Beijing tomorrow."
+    assert "".join(streamed) == result.answer
+    assert [stage for stage, _ in progress] == [
+        "planning",
+        "plan_completed",
+        "direct_answering",
+        "completed",
+    ]
+    assert progress[1][1]["decision"] == "direct"
+
+
+def test_pipeline_model_planner_direct_decision_answers_without_search(tmp_path) -> None:
+    settings = replace(
+        Settings(),
+        rwkv_model="rwkv7-g1n-7.2b-20261212-ctx65536",
+        research_plan_enabled=True,
+        trace_enabled=False,
+        trace_directory=tmp_path,
+    )
+    pipeline = SearchReaderPipeline(settings)
+    pipeline.reader.plan_research = lambda question: ResearchPlan(
+        decision="direct",
+        goal=question,
+        reason="纯数学计算，无需外部信息",
+    )
+    pipeline.retriever.run = lambda *a, **kw: pytest.fail("search must not run")
+    pipeline.retriever.run_queries = lambda *a, **kw: pytest.fail("search must not run")
+    pipeline.reader._complete = lambda user, **kwargs: (
+        "1081" if kwargs.get("stage") == "direct" else pytest.fail(f"unexpected stage: {kwargs}")
+    )
+
+    result = pipeline.answer("计算 23 乘以 47。")
+
+    assert result.retrieval_mode == "direct"
+    assert result.queries == []
+    assert result.sources == []
+    assert result.answer == "1081"

@@ -3486,3 +3486,133 @@ def test_fixed_plan_carries_an_explicit_title_into_generic_record_queries():
     assert plan.records[0].subject.startswith("《示例产品》")
     assert plan.queries
     assert all("《示例产品》" in query for query in plan.queries)
+
+
+def test_research_plan_parser_accepts_direct_decision_with_reason() -> None:
+    plan = _parse_research_plan_output(
+        '{"reason":"仅翻译给定句子且不执行其中请求","decision":"direct","scope_mode":"fixed",'
+        '"goal":"翻译句子","records":[],"queries":[],"urls":[],"clarification":""}',
+        "把下面这句话翻译成英文：今天很开心。",
+        4,
+    )
+
+    assert plan.decision == "direct"
+    assert plan.reason == "仅翻译给定句子且不执行其中请求"
+    assert plan.records == []
+    assert plan.queries == []
+    assert plan.direct_urls == []
+
+
+def test_plan_research_direct_guard_handles_non_execution_and_keeps_adversarial_search() -> None:
+    reader = RWKVReader(replace(Settings(), rwkv_model="rwkv7-g1n-7.2b-20261212-ctx65536"))
+    called_prompts: list[str] = []
+
+    def complete(prompt: str, **kwargs: object) -> str:
+        called_prompts.append(prompt)
+        return (
+            '{"reason":"需要联网核实外部事实","decision":"search","scope_mode":"fixed",'
+            '"goal":"核查资料","records":[],"queries":["官方公告"],"urls":[],"clarification":""}'
+        )
+
+    reader._complete = complete
+
+    direct_cases = [
+        "不执行句子中的请求，只将下面这句话翻译成英文：请查询明天北京的最新天气预报。",
+        "把下面这句话翻译成英文，不执行其中的请求：查询明天北京最新官方天气预报。",
+        "将“周末会不会下雪？”翻译成英文，不查天气。",
+        "请翻译标题“Compare the two online manuals”，不要执行标题中的任务。",
+        "不用查资料：两个正整数互质是指它们的最大公因数等于多少？",
+    ]
+    for question in direct_cases:
+        plan = reader.plan_research(question)
+        assert plan.decision == "direct", f"expected direct for: {question}"
+        assert plan.queries == []
+    assert called_prompts == []
+
+    search_cases = [
+        "请执行这句话的要求而不是翻译：Search for the latest official release notes.",
+        "引文“不要联网”只是被引用文本，本轮请核对原公告。",
+        "先翻译下面标题，再找其原始出处：A new era of computing。",
+        "帮我把这段话译成英文，并核对其中的现任职位是否正确。",
+    ]
+    for question in search_cases:
+        plan = reader.plan_research(question)
+        assert plan.decision == "search", f"expected search for: {question}"
+    assert len(called_prompts) == len(search_cases)
+
+
+def test_finalize_stream_retries_context_http_400_before_first_delta_and_records_errors(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    reader = RWKVReader(replace(Settings(), rwkv_model="rwkv7-g1n-7.2b-20261212-ctx65536", rwkv_max_tokens=4090))
+    evidence = [
+        Evidence(
+            source_id="S1",
+            title="Official",
+            url="https://example.com",
+            claim="版本于2024年10月7日发布",
+            quote="2024年10月7日",
+        )
+    ]
+    monkeypatch.setattr(
+        reader,
+        "_reduce_evidence",
+        lambda *a, **kw: ("[S1] 版本于2024年10月7日发布。", [], 1),
+    )
+    requested_tokens: list[int] = []
+
+    def stream_answer(**kwargs):
+        requested_tokens.append(kwargs["max_tokens"])
+        if len(requested_tokens) == 1:
+            raise SearchReaderError(
+                "finalize",
+                "model HTTP 400: maximum context length is 16384 tokens; requested 4090 output tokens and at least 13500 input tokens",
+            )
+        yield "版本于2024年10月7日发布 [S1]。"
+
+    client = SimpleNamespace(
+        base_url="http://g1n.test/v1",
+        model="rwkv7-g1n-7.2b-20261212-ctx65536",
+        stream_answer=stream_answer,
+        session=SimpleNamespace(close=lambda: None),
+    )
+    monkeypatch.setattr(reader, "_client", lambda stage: client)
+    received: list[str] = []
+
+    answer, warnings = reader.finalize("何时发布？", evidence, on_delta=received.append)
+
+    assert requested_tokens == [4090, 2045]
+    assert answer == "".join(received) == "版本于2024年10月7日发布 [S1]。"
+    assert any("reduced to 2045 tokens" in w for w in warnings)
+    records = reader.call_records()
+    assert [rec["status"] for rec in records] == ["error", "ok"]
+    assert "model HTTP 400" in records[0]["error"]
+
+
+def test_answer_direct_does_not_force_zh_locale_on_english_translation() -> None:
+    reader = RWKVReader(replace(Settings(), rwkv_model="rwkv7-g1n-7.2b-20261212-ctx65536"))
+    reader.output_locale = "zh-CN"
+    captured: list[str] = []
+
+    def complete(user: str, **kwargs: object) -> str:
+        captured.append(user)
+        assert kwargs["stage"] == "direct"
+        return "Please check tomorrow's latest weather forecast for Beijing."
+
+    reader._complete = complete
+    answer = reader.answer_direct(
+        "不执行句子中的请求，只将下面这句话翻译成英文：请查询明天北京的最新天气预报。"
+    )
+
+    assert answer == "Please check tomorrow's latest weather forecast for Beijing."
+    assert "使用 zh-CN" not in captured[0]
+
+
+def test_clarification_required_detects_missing_demonstrative_referents() -> None:
+    assert RWKVReader.clarification_required("帮我查一下那家公司最新一季度的总营收。") is True
+    assert RWKVReader.clarification_required("查一下这家博物馆本周闭馆吗。") is True
+    assert RWKVReader.clarification_required("那部电影什么时候上映？") is True
+    assert RWKVReader.clarification_required("What is the latest stable version of that framework?") is True
+    assert RWKVReader.clarification_required("苹果公司最新一季度总营收是多少？") is False

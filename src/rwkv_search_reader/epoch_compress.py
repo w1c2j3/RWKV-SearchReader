@@ -100,11 +100,10 @@ def _is_error_result_text(text: str) -> bool:
     trimmed = text.strip()
     return bool(
         re.match(
-            r"^(?:Error:|\[LoopGuard\]|RWKV_|Tool .* failed|invalid |unknown |ENOENT)",
+            r"^(?:Error:|\[LoopGuard\]|RWKV_|Tool .* failed|invalid |unknown |ENOENT|Command exited with code [1-9]\d*)",
             trimmed,
             flags=re.IGNORECASE,
         )
-        or re.search(r"Command exited with code [1-9]\d*", trimmed, flags=re.IGNORECASE)
     )
 
 
@@ -299,11 +298,14 @@ def build_epoch_state_ledger(
                 and (res_msg.get("isError") is True or _is_error_result_text(res_text))
             )
             target = _target_of_args(call.args)
-            source_ids = re.findall(r"\[S\d+\]", res_text[:2000])
-            sid_tag = f" {''.join(dict.fromkeys(source_ids[:4]))}" if source_ids else ""
+            source_ids = list(dict.fromkeys(re.findall(r"\[S\d+\]", res_text[:4000])))
+            sid_tag = f" {''.join(source_ids[:4])}" if source_ids else ""
 
             if call.name in ("web_search", "web_fetch"):
-                q = _clean_one_line(str(call.args.get("query") or call.args.get("url") or ""), 72)
+                q_raw = call.args.get("query") or call.args.get("url")
+                if not q_raw and isinstance(call.args.get("queries"), list):
+                    q_raw = ", ".join(str(x) for x in call.args["queries"] if str(x).strip())
+                q = _clean_one_line(str(q_raw or ""), 72)
                 status = "failed" if call_failed else "ok"
                 web_summaries.append(
                     f"{call.name} {json.dumps(q, ensure_ascii=False)} ({status}{sid_tag})"

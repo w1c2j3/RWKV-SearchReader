@@ -91,14 +91,50 @@ class _ReadableTextParser(HTMLParser):
         return "\n".join(item for item in paragraphs if len(item) >= 20)
 
 
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+_CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_public_ip(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            return _is_public_ip(ip.sixtofour)
+        if ip.teredo is not None:
+            return _is_public_ip(ip.teredo[1])
+        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
+            return False
+    elif ip in _CGNAT_V4:
+        return False
+    return bool(
+        ip.is_global
+        and not (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    )
+
+
 def normalize_url(value: str) -> str:
     url, _ = urldefrag(str(value or "").strip())
     parsed = urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
     if (
         parsed.scheme.casefold() not in {"http", "https"}
         or not parsed.hostname
         or parsed.username
         or parsed.password
+        or "@" in parsed.netloc
+        or (port is not None and not (1 <= port <= 65535))
     ):
         return ""
     return parsed._replace(
@@ -106,25 +142,49 @@ def normalize_url(value: str) -> str:
     ).geturl()
 
 
-def _assert_public_destination(url: str) -> None:
-    """Reject direct access to local/private networks when fetching search hits."""
+def assert_public_http_url(url: str) -> None:
+    """Reject non-HTTP(S) schemes and local/private/NAT64/multicast destinations."""
 
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
-    if host.casefold() in {"localhost", "localhost.localdomain"}:
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme.casefold() not in {"http", "https"}:
+        raise ValueError("only http and https URLs are allowed")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("invalid URL port") from exc
+    if parsed.username or parsed.password or "@" in parsed.netloc:
+        raise ValueError("userinfo in URL is not allowed")
+    host = (parsed.hostname or "").strip().casefold()
+    if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(
+        (".local", ".internal", ".localhost")
+    ):
         raise ValueError("local destinations are not allowed")
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        if not _is_public_ip(literal_ip):
+            raise ValueError("private or non-global destinations are not allowed")
+        return
     try:
         addresses = {
             item[4][0]
             for item in socket.getaddrinfo(
-                host, parsed.port or 443, type=socket.SOCK_STREAM
+                host, port or (443 if parsed.scheme.casefold() == "https" else 80), type=socket.SOCK_STREAM
             )
         }
     except socket.gaierror as exc:
         raise ValueError(f"cannot resolve host: {host}") from exc
+    if not addresses:
+        raise ValueError(f"cannot resolve host: {host}")
     for address in addresses:
-        if not ipaddress.ip_address(address).is_global:
+        if not _is_public_ip(ipaddress.ip_address(address)):
             raise ValueError("private or non-global destinations are not allowed")
+
+
+def _assert_public_destination(url: str) -> None:
+    assert_public_http_url(url)
 
 
 def fetch_page(hit: SearchHit, settings: Settings) -> SearchHit:
@@ -147,6 +207,7 @@ def fetch_page(hit: SearchHit, settings: Settings) -> SearchHit:
                 timeout=(5, settings.request_timeout_seconds),
                 allow_redirects=False,
                 stream=True,
+                proxies={"http": None, "https": None},
             )
             if response.is_redirect or response.is_permanent_redirect:
                 location = str(response.headers.get("Location") or "").strip()
@@ -590,6 +651,7 @@ class Retriever:
         pending = [SearchHit(title="", url=url, provider="direct-url") for url in normalized]
 
         def read_with_retry(hit: SearchHit) -> SearchHit:
+            assert_public_http_url(hit.url)
             provider_fetched = self.provider.fetch_url(hit.url)
             if provider_fetched and provider_fetched[1].strip():
                 title, content = provider_fetched

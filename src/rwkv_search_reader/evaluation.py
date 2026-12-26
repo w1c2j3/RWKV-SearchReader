@@ -19,10 +19,7 @@ from .config import PROJECT_ROOT, get_settings
 from .models import SearchReaderError
 from .pipeline import SearchReaderPipeline
 
-DEFAULT_DATASET = Path(
-    "/home/chase/GitHub/RWKV-ECRA/data/evaluation/"
-    "retrieval_production_live_100_v1_20260812.json"
-)
+DEFAULT_DATASET = PROJECT_ROOT / "evals" / "user_like_10_20260826.json"
 _WRITE_LOCK = threading.Lock()
 
 

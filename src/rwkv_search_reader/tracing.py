@@ -18,22 +18,33 @@ def _prune_trace_files(
     max_total_bytes: int,
 ) -> None:
     cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, retention_days))
-    files = sorted(directory.glob("runs-*.jsonl"), key=lambda item: item.stat().st_mtime)
-    for path in list(files):
-        if path == current:
+    entries: list[tuple[float, int, Path]] = []
+    for item in directory.glob("runs-*.jsonl"):
+        try:
+            st = item.stat()
+        except OSError:
             continue
-        modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-        if modified < cutoff:
-            path.unlink(missing_ok=True)
-            files.remove(path)
-    total = sum(path.stat().st_size for path in files if path.exists())
-    for path in files:
+        entries.append((st.st_mtime, st.st_size, item))
+    entries.sort(key=lambda row: row[0])
+    remaining: list[tuple[float, int, Path]] = []
+    for mtime, size, path in entries:
+        if path != current and datetime.fromtimestamp(mtime, tz=timezone.utc) < cutoff:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+        remaining.append((mtime, size, path))
+    total = sum(size for _, size, _ in remaining)
+    for _mtime, size, path in remaining:
         if total <= max_total_bytes:
             break
-        if path == current or not path.exists():
+        if path == current:
             continue
-        size = path.stat().st_size
-        path.unlink(missing_ok=True)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            continue
         total -= size
 
 

@@ -6,6 +6,7 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -31,7 +32,8 @@ def main():
         SEARCH_READER_ROUTER_BASE_URL=f'http://127.0.0.1:{args.port}/v1',
         SEARCH_READER_ROUTER_MODEL=args.model, SEARCH_READER_ROUTER_API_KEY='local',
         SEARCH_READER_ROUTER_PROTOCOL='completions', SEARCH_READER_ROUTER_TIMEOUT_SECONDS='20')
-    command = ['/home/chase/chase/RWKV-PEFT/.venv/bin/python', str(ROOT / 'scripts/train_search_router.py'),
+    peft_python = os.environ.get("RWKV_PEFT_PYTHON", sys.executable)
+    command = [peft_python, str(ROOT / 'scripts/train_search_router.py'),
         '--output', str(run), '--checkpoint', checkpoint, '--serve-state', str(run / 'best-state.pth'),
         '--port', str(args.port), '--served-model-name', args.model]
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

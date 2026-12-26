@@ -99,3 +99,12 @@ def test_evidence_review_round_limit_is_configurable_to_10(monkeypatch) -> None:
 
     monkeypatch.setenv("SEARCH_READER_REVIEW_MAX_ROUNDS", "20")
     assert get_settings().review_max_rounds == 10
+
+
+def test_g1n_model_auto_infers_65536_context_window(monkeypatch) -> None:
+    monkeypatch.delenv("SEARCH_READER_RWKV_CONTEXT_WINDOW", raising=False)
+    monkeypatch.setenv("SEARCH_READER_RWKV_MODEL", "rwkv7-g1n-7.2b-20261212-ctx65536")
+    assert get_settings().rwkv_context_window == 65536
+
+    monkeypatch.setenv("SEARCH_READER_RWKV_CONTEXT_WINDOW", "16384")
+    assert get_settings().rwkv_context_window == 16384

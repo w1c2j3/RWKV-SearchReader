@@ -33,7 +33,7 @@ def execute(job, parent_pid):
         nonlocal previous_stage
         if stage in {"completed", "failed", "error"}:
             return
-        if stage == "finalizing":
+        if stage in {"finalizing", "direct_answering"}:
             public_stage, message = "generating", "正在生成回答"
         elif "search" in stage or "retriev" in stage:
             public_stage, message = "searching", "正在搜索相关资料"

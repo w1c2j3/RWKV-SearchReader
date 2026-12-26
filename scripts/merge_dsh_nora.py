@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Download, verify, and offline-merge the DSH-native NoRA adapter into RWKV-7 G1L.
+"""Download, verify, and offline-merge the SearchReader v3 Ortho-LoRA / NoRA adapter into RWKV-7 G1N 7.2B.
 
 Supports three merge backends (in automatic priority order):
-1. `rwkv_peft_weight_merge` (C++ streaming ZIP64 merger from `rwkv-lightning`, if installed)
+1. `rwkv_peft_weight_merge` (C++ streaming ZIP64 merger from `rwkv_lightning_cuda`, if installed)
 2. Built-in `numpy` streaming ZIP64 merger (pure CPU, <400 MiB RAM, zero PyTorch / zero C++ build required)
 3. `torch` fallback (`torch.load` / `torch.save`)
 
 Also auto-downloads both the official base checkpoint (`BlinkDL/rwkv7-g1`) with HTTP Range
-resume and the trained DSH-native NoRA adapter (`chase-jay/rwkv7-g1l-dsh-searchreader-nora`)
-with automatic `hf-mirror.com` and GitHub Releases fallback.
+resume and the trained v3 Ortho-LoRA / NoRA adapter (`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`)
+with automatic `hf-mirror.com` fallback.
+
+Note for `irwkv` users:
+`irwkv` serves merged `transformers-rwkv` Safetensors checkpoints and does NOT directly load
+standalone `rwkv_lightning_cuda` NoRA `.pth` adapters. Run this script (or `rwkv_peft_weight_merge`)
+to produce the merged `.pth` FIRST, then convert it with `transformers-rwkv/temp/rwkv_pth2st.py`.
 """
 from __future__ import annotations
 
@@ -31,19 +36,15 @@ import zipfile
 import zlib
 
 BASE_HF_REPO_ID = "BlinkDL/rwkv7-g1"
-BASE_FILENAME = "rwkv7-g1l-7.2b-20261031-ctx34304.pth"
+BASE_FILENAME = "rwkv7-g1n-7.2b-20261212-ctx65536.pth"
 EXPECTED_BASE_SHA256 = (
-    "ce81c2d568bc9fc8c9f7b8ddb47da070d88bf179827b311f221e1e6c5148af91"
+    "af28887bda33f82a7432e0fcdadd63a9c67ff2690936dc967696c9873cece974"
 )
 
-HF_REPO_ID = "chase-jay/rwkv7-g1l-dsh-searchreader-nora"
-ADAPTER_FILENAME = "dsh-searchreader-g1l-r32-adapter.pth"
+HF_REPO_ID = "RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA"
+ADAPTER_FILENAME = "rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth"
 EXPECTED_ADAPTER_SHA256 = (
-    "212e08c4abd2ddea24f6281b2e1ad9af3e4dc04cdfd5045e285e8be943312934"
-)
-GITHUB_RELEASE_URL = (
-    "https://github.com/w1c2j3/RWKV-SearchReader/releases/download/"
-    f"v0.2.0-dsh-nora/{ADAPTER_FILENAME}"
+    "34b2c0f2a791e8a1173c73c4ce59313893061b79cfec611580e578a22eb503af"
 )
 
 VOCAB_FILENAME = "rwkv_vocab_v20230424.txt"
@@ -54,14 +55,19 @@ EXPECTED_VOCAB_SHA256 = (
 
 def _default_vocab_urls() -> list[str]:
     hf_endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
-    urls = [f"{hf_endpoint}/BlinkDL/rwkv-7-world/resolve/main/{VOCAB_FILENAME}"]
+    urls = [f"{hf_endpoint}/{HF_REPO_ID}/resolve/main/{VOCAB_FILENAME}"]
     if hf_endpoint == "https://huggingface.co":
-        urls.append(f"https://hf-mirror.com/BlinkDL/rwkv-7-world/resolve/main/{VOCAB_FILENAME}")
-    urls.append("https://raw.githubusercontent.com/BlinkDL/RWKV-LM/main/RWKV-v5/rwkv_vocab_v20230424.txt")
+        urls.append(f"https://hf-mirror.com/{HF_REPO_ID}/resolve/main/{VOCAB_FILENAME}")
+    urls.extend(
+        [
+            "https://raw.githubusercontent.com/BlinkDL/ChatRWKV/main/tokenizer/rwkv_vocab_v20230424.txt",
+            "https://raw.githubusercontent.com/Alic-Li/rwkv_lightning_cuda/main/assets/rwkv_vocab_v20230424.txt",
+        ]
+    )
     return urls
 
 DEFAULT_BASE_MODEL_PATH = Path("models") / BASE_FILENAME
-DEFAULT_MERGED_MODEL_PATH = Path("models/rwkv7-g1l-7.2b-dsh-r32-merged.pth")
+DEFAULT_MERGED_MODEL_PATH = Path("models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth")
 DEFAULT_VOCAB_PATH = Path("models") / VOCAB_FILENAME
 
 DTYPE_ITEMSIZE = {
@@ -90,7 +96,6 @@ def _default_candidate_urls(override_url: str = "") -> list[str]:
     ]
     if hf_endpoint == "https://huggingface.co":
         urls.append(f"https://hf-mirror.com/{HF_REPO_ID}/resolve/main/{ADAPTER_FILENAME}")
-    urls.append(GITHUB_RELEASE_URL)
     return urls
 
 
@@ -497,8 +502,8 @@ class _NoraTarget:
     out_features: int
     in_features: int
     rank: int
-    b: object  # np.ndarray float32 [out, rank]
-    a: object  # np.ndarray float32 [rank, in]
+    b_name: str
+    a_name: str
 
 
 def _resolve_target_names(entry: dict[str, object], idx0: int) -> tuple[str, str, str]:
@@ -564,17 +569,27 @@ def merge_with_numpy_zip64(
         scale = float(scale_override if scale_override is not None else manifest.get("scale", 1.0))
         master = manifest.get("tensor_source") == "master"
 
-        def _load_factor(key: str, rows: int, cols: int) -> np.ndarray:
+        def _validate_factor_record(key: str, rows: int, cols: int) -> str:
             lookup = f"{key}.master" if master and f"{key}.master" in a_records else key
             if lookup not in a_records:
                 raise RuntimeError(f"Missing adapter factor tensor: {lookup}")
             rec = a_records[lookup]
             if rec.shape != (rows, cols) or not _is_contiguous_2d(rec.shape, rec.stride):
                 raise RuntimeError(f"Mismatched shape/stride for {lookup}: {rec.shape} / {rec.stride}")
+            _tensor_byte_span(rec)
+            return lookup
+
+        def _load_factor(lookup: str, rows: int, cols: int) -> np.ndarray:
+            rec = a_records[lookup]
             span_begin, span_end = _tensor_byte_span(rec)
             entry_path = _storage_entry_path(a_root, rec.storage_key)
-            raw_storage = azf.read(entry_path)
-            arr = _decode_to_f32(raw_storage[span_begin:span_end], rec.dtype, (rows, cols))
+            with azf.open(entry_path, "r") as fh:
+                if span_begin:
+                    fh.seek(span_begin)
+                raw_slice = fh.read(span_end - span_begin)
+            if len(raw_slice) != span_end - span_begin:
+                raise RuntimeError(f"Truncated read on adapter factor: {lookup}")
+            arr = _decode_to_f32(raw_slice, rec.dtype, (rows, cols))
             if not bool(np.all(np.isfinite(arr))):
                 raise RuntimeError(f"Non-finite adapter factor: {lookup}")
             return arr
@@ -598,148 +613,162 @@ def merge_with_numpy_zip64(
             rank_a, in_features = int(a_shape[0]), int(a_shape[1])  # type: ignore[index]
             if rank != rank_a:
                 raise RuntimeError(f"Rank mismatch in {weight_name}: {rank} != {rank_a}")
-            b_arr = _load_factor(b_name, out_features, rank)
-            a_arr = _load_factor(a_name, rank, in_features)
+            b_lookup = _validate_factor_record(b_name, out_features, rank)
+            a_lookup = _validate_factor_record(a_name, rank, in_features)
             targets.append(
                 _NoraTarget(
                     weight_name=weight_name,
                     out_features=out_features,
                     in_features=in_features,
                     rank=rank,
-                    b=b_arr,
-                    a=a_arr,
+                    b_name=b_lookup,
+                    a_name=a_lookup,
                 )
             )
 
-    if base_fp and not skip_base_sha256:
-        print(f"[check] Verifying base model SHA256 ({base_path})...")
-        actual_base_fp = sha256_file(base_path)
-        if actual_base_fp != base_fp:
-            raise RuntimeError(
-                f"Base model SHA256 mismatch: adapter expects {base_fp}, got {actual_base_fp}"
-            )
+        if base_fp and not skip_base_sha256:
+            print(f"[check] Verifying base model SHA256 ({base_path})...")
+            actual_base_fp = sha256_file(base_path)
+            if actual_base_fp != base_fp:
+                raise RuntimeError(
+                    f"Base model SHA256 mismatch: adapter expects {base_fp}, got {actual_base_fp}"
+                )
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_out = output_path.with_name(f"{output_path.name}.merge-{os.getpid()}.part")
-    temp_out.unlink(missing_ok=True)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_out = output_path.with_name(f"{output_path.name}.merge-{os.getpid()}.part")
+        temp_out.unlink(missing_ok=True)
 
-    try:
-        with zipfile.ZipFile(base_path, "r") as bzf:
-            b_root, weights = _parse_pth_archive(bzf)
-            info_by_name = {info.filename: info for info in bzf.infolist()}
+        try:
+            with zipfile.ZipFile(base_path, "r") as bzf:
+                b_root, weights = _parse_pth_archive(bzf)
+                info_by_name = {info.filename: info for info in bzf.infolist()}
 
-            by_storage_key: dict[str, list[tuple[str, int, int]]] = {}
-            for name, rec in weights.items():
-                sb, se = _tensor_byte_span(rec)
-                by_storage_key.setdefault(rec.storage_key, []).append((name, sb, se))
+                by_storage_key: dict[str, list[tuple[str, int, int]]] = {}
+                for name, rec in weights.items():
+                    sb, se = _tensor_byte_span(rec)
+                    by_storage_key.setdefault(rec.storage_key, []).append((name, sb, se))
 
-            replacements: dict[str, list[tuple[_NoraTarget, str, int, int]]] = {}
-            for t in targets:
-                if t.weight_name not in weights:
-                    raise RuntimeError(f"Base model missing target tensor: {t.weight_name}")
-                w = weights[t.weight_name]
-                if w.shape != (t.out_features, t.in_features) or not _is_contiguous_2d(w.shape, w.stride):
-                    raise RuntimeError(
-                        f"Base target {t.weight_name} must be contiguous [{t.out_features}, {t.in_features}], "
-                        f"got shape={w.shape} stride={w.stride}"
-                    )
-                sb, se = _tensor_byte_span(w)
-                for other_name, osb, ose in by_storage_key.get(w.storage_key, ()):
-                    if other_name == t.weight_name:
-                        continue
-                    if not (se <= osb or ose <= sb):
+                replacements: dict[str, list[tuple[_NoraTarget, str, int, int]]] = {}
+                for t in targets:
+                    if t.weight_name not in weights:
+                        raise RuntimeError(f"Base model missing target tensor: {t.weight_name}")
+                    w = weights[t.weight_name]
+                    if w.shape != (t.out_features, t.in_features) or not _is_contiguous_2d(w.shape, w.stride):
                         raise RuntimeError(
-                            f"Target {t.weight_name} shares overlapping storage with {other_name}"
+                            f"Base target {t.weight_name} must be contiguous [{t.out_features}, {t.in_features}], "
+                            f"got shape={w.shape} stride={w.stride}"
                         )
-                storage_entry = _storage_entry_path(b_root, w.storage_key)
-                expected_bytes = w.storage_size * DTYPE_ITEMSIZE[w.dtype]
-                if storage_entry not in info_by_name or info_by_name[storage_entry].file_size != expected_bytes:
-                    raise RuntimeError(f"Base storage entry size mismatch for {t.weight_name}")
-                replacements.setdefault(storage_entry, []).append((t, w.dtype, sb, se))
+                    sb, se = _tensor_byte_span(w)
+                    for other_name, osb, ose in by_storage_key.get(w.storage_key, ()):
+                        if other_name == t.weight_name:
+                            continue
+                        if not (se <= osb or ose <= sb):
+                            raise RuntimeError(
+                                f"Target {t.weight_name} shares overlapping storage with {other_name}"
+                            )
+                    storage_entry = _storage_entry_path(b_root, w.storage_key)
+                    expected_bytes = w.storage_size * DTYPE_ITEMSIZE[w.dtype]
+                    if storage_entry not in info_by_name or info_by_name[storage_entry].file_size != expected_bytes:
+                        raise RuntimeError(f"Base storage entry size mismatch for {t.weight_name}")
+                    replacements.setdefault(storage_entry, []).append((t, w.dtype, sb, se))
 
-            for patch_list in replacements.values():
-                patch_list.sort(key=lambda item: item[2])
+                for patch_list in replacements.values():
+                    patch_list.sort(key=lambda item: item[2])
 
-            print(
-                f"[merge:numpy-zip64] Streaming {len(targets)} NoRA targets (scale={scale}) -> {output_path}",
-                flush=True,
-            )
-            writer = _StoredZip64Writer(temp_out)
-            merged_count = 0
-            try:
-                for info in bzf.infolist():
-                    patches = replacements.get(info.filename)
-                    if not patches:
-                        def _copy_all(zinfo: zipfile.ZipInfo = info):
-                            with bzf.open(zinfo, "r") as src:
-                                while True:
-                                    buf = src.read(8 << 20)
-                                    if not buf:
-                                        break
-                                    yield buf
+                print(
+                    f"[merge:numpy-zip64] Streaming {len(targets)} NoRA targets (scale={scale}) -> {output_path}",
+                    flush=True,
+                )
+                writer = _StoredZip64Writer(temp_out)
+                merged_count = 0
+                try:
+                    for info in bzf.infolist():
+                        patches = replacements.get(info.filename)
+                        if not patches:
+                            def _copy_all(zinfo: zipfile.ZipInfo = info):
+                                with bzf.open(zinfo, "r") as src:
+                                    while True:
+                                        buf = src.read(8 << 20)
+                                        if not buf:
+                                            break
+                                        yield buf
 
-                        writer.add_entry(info.filename, info.file_size, _copy_all())
-                    else:
-                        def _patched_stream(
-                            zinfo: zipfile.ZipInfo = info,
-                            plist: list[tuple[_NoraTarget, str, int, int]] = patches,
-                        ):
-                            nonlocal merged_count
-                            with bzf.open(zinfo, "r") as src:
-                                at = 0
-                                for t, dtype, begin, end in plist:
-                                    while at < begin:
-                                        step = min(8 << 20, begin - at)
+                            writer.add_entry(info.filename, info.file_size, _copy_all())
+                        else:
+                            def _patched_stream(
+                                zinfo: zipfile.ZipInfo = info,
+                                plist: list[tuple[_NoraTarget, str, int, int]] = patches,
+                            ):
+                                nonlocal merged_count
+                                with bzf.open(zinfo, "r") as src:
+                                    at = 0
+                                    for t, dtype, begin, end in plist:
+                                        while at < begin:
+                                            step = min(8 << 20, begin - at)
+                                            chunk = src.read(step)
+                                            if not chunk:
+                                                raise RuntimeError(f"Unexpected EOF in {zinfo.filename}")
+                                            at += len(chunk)
+                                            yield chunk
+                                        raw_len = end - begin
+                                        if scale == 0.0:
+                                            rem = raw_len
+                                            while rem > 0:
+                                                chunk = src.read(min(8 << 20, rem))
+                                                if not chunk:
+                                                    raise RuntimeError(f"Truncated read on {t.weight_name}")
+                                                rem -= len(chunk)
+                                                at += len(chunk)
+                                                yield chunk
+                                        else:
+                                            b_arr = _load_factor(t.b_name, t.out_features, t.rank)
+                                            a_arr = _load_factor(t.a_name, t.rank, t.in_features)
+                                            row_bytes = t.in_features * DTYPE_ITEMSIZE[dtype]
+                                            row_chunk = 1024
+                                            for r0 in range(0, t.out_features, row_chunk):
+                                                r1 = min(t.out_features, r0 + row_chunk)
+                                                n_rows = r1 - r0
+                                                strip_bytes = n_rows * row_bytes
+                                                raw_strip = src.read(strip_bytes)
+                                                if len(raw_strip) != strip_bytes:
+                                                    raise RuntimeError(f"Truncated read on {t.weight_name}")
+                                                at += strip_bytes
+                                                w_f32 = _decode_to_f32(raw_strip, dtype, (n_rows, t.in_features))
+                                                delta = np.matmul(b_arr[r0:r1], a_arr)
+                                                if scale != 1.0:
+                                                    delta *= np.float32(scale)
+                                                w_f32 += delta
+                                                yield _encode_from_f32(w_f32, dtype, t.weight_name)
+                                            del b_arr, a_arr
+                                        merged_count += 1
+                                        if merged_count % 32 == 0 or merged_count == len(targets):
+                                            print(
+                                                f"  [{merged_count}/{len(targets)}] {t.weight_name}",
+                                                flush=True,
+                                            )
+                                    while at < zinfo.file_size:
+                                        step = min(8 << 20, zinfo.file_size - at)
                                         chunk = src.read(step)
                                         if not chunk:
                                             raise RuntimeError(f"Unexpected EOF in {zinfo.filename}")
                                         at += len(chunk)
                                         yield chunk
-                                    raw_len = end - begin
-                                    raw = src.read(raw_len)
-                                    if len(raw) != raw_len:
-                                        raise RuntimeError(f"Truncated read on {t.weight_name}")
-                                    at += raw_len
-                                    if scale == 0.0:
-                                        yield raw
-                                    else:
-                                        w_f32 = _decode_to_f32(
-                                            raw, dtype, (t.out_features, t.in_features)
-                                        )
-                                        delta = np.matmul(t.b, t.a)
-                                        if scale != 1.0:
-                                            delta *= np.float32(scale)
-                                        w_f32 += delta
-                                        yield _encode_from_f32(w_f32, dtype, t.weight_name)
-                                    merged_count += 1
-                                    if merged_count % 32 == 0 or merged_count == len(targets):
-                                        print(
-                                            f"  [{merged_count}/{len(targets)}] {t.weight_name}",
-                                            flush=True,
-                                        )
-                                while at < zinfo.file_size:
-                                    step = min(8 << 20, zinfo.file_size - at)
-                                    chunk = src.read(step)
-                                    if not chunk:
-                                        raise RuntimeError(f"Unexpected EOF in {zinfo.filename}")
-                                    at += len(chunk)
-                                    yield chunk
 
-                        writer.add_entry(info.filename, info.file_size, _patched_stream())
-                writer.finish()
-            finally:
-                writer.close()
+                            writer.add_entry(info.filename, info.file_size, _patched_stream())
+                    writer.finish()
+                finally:
+                    writer.close()
 
-            with zipfile.ZipFile(temp_out, "r") as czf:
-                _, check_weights = _parse_pth_archive(czf)
-                if len(check_weights) != len(weights):
-                    raise RuntimeError("Output .pth self-check tensor count mismatch")
+                with zipfile.ZipFile(temp_out, "r") as czf:
+                    _, check_weights = _parse_pth_archive(czf)
+                    if len(check_weights) != len(weights):
+                        raise RuntimeError("Output .pth self-check tensor count mismatch")
 
-        temp_out.replace(output_path)
-        print(f"[ok] Saved lossless merged checkpoint: {output_path}")
-    except Exception:
-        temp_out.unlink(missing_ok=True)
-        raise
+            temp_out.replace(output_path)
+            print(f"[ok] Saved lossless merged checkpoint: {output_path}")
+        except Exception:
+            temp_out.unlink(missing_ok=True)
+            raise
 
 
 def merge_with_torch(
@@ -772,6 +801,7 @@ def merge_with_torch(
             )
 
     scale = float(scale_override if scale_override is not None else manifest.get("scale", 1.0))
+    master = manifest.get("tensor_source") == "master"
     print(f"[merge:torch] Loading base checkpoint {base_path} ...")
     state = torch.load(str(base_path), map_location="cpu", weights_only=True)
     adapter_tensors = torch.load(str(adapter_path), map_location="cpu", weights_only=True)
@@ -784,23 +814,32 @@ def merge_with_torch(
             weight_name = str(t)
             b_key = f"{weight_name}.B"
             a_key = f"{weight_name}.A"
+        b_lookup = f"{b_key}.master" if master and f"{b_key}.master" in adapter_tensors else b_key
+        a_lookup = f"{a_key}.master" if master and f"{a_key}.master" in adapter_tensors else a_key
         w = state[weight_name]
         orig_dtype = w.dtype
-        a = adapter_tensors[a_key].to(torch.float32)
-        b = adapter_tensors[b_key].to(torch.float32)
+        a = adapter_tensors[a_lookup].to(torch.float32)
+        b = adapter_tensors[b_lookup].to(torch.float32)
         merged = (w.to(torch.float32) + scale * (b @ a)).to(orig_dtype)
         state[weight_name] = merged
         if idx % 32 == 0 or idx == len(targets):
             print(f"  [{idx}/{len(targets)}] {weight_name}")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(state, str(output_path))
+    temp_out = output_path.with_name(f"{output_path.name}.merge-{os.getpid()}.part")
+    temp_out.unlink(missing_ok=True)
+    try:
+        torch.save(state, str(temp_out))
+        temp_out.replace(output_path)
+    except Exception:
+        temp_out.unlink(missing_ok=True)
+        raise
     print(f"[ok] Saved merged checkpoint: {output_path}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Auto-download & offline-merge the trained DSH-native NoRA adapter into RWKV-7 G1L."
+        description="Auto-download & offline-merge the SearchReader v3 Ortho-LoRA / NoRA adapter into RWKV-7 G1N 7.2B."
     )
     parser.add_argument(
         "--base-model",
@@ -831,12 +870,12 @@ def main() -> int:
         "--adapter",
         type=Path,
         default=None,
-        help="Local path to dsh-searchreader-g1l-r32-adapter.pth (auto-downloaded from Hugging Face if omitted)",
+        help=f"Local path to {ADAPTER_FILENAME} (auto-downloaded from {HF_REPO_ID} if omitted)",
     )
     parser.add_argument(
         "--adapter-url",
         default="",
-        help="Optional explicit adapter download URL (defaults to Hugging Face chase-jay/rwkv7-g1l-dsh-searchreader-nora with hf-mirror & GitHub Releases fallback)",
+        help=f"Optional explicit adapter download URL (defaults to Hugging Face {HF_REPO_ID} with hf-mirror fallback)",
     )
     parser.add_argument(
         "--vocab-output",
@@ -871,14 +910,30 @@ def main() -> int:
         default=16,
         help="CPU thread count for rwkv_peft_weight_merge (default: 16)",
     )
-    parser.add_argument(
-        "--merge-bin",
-        default=shutil.which("rwkv_peft_weight_merge")
+    lightning_dir = os.environ.get("RWKV_LIGHTNING_DIR", "").strip()
+    default_merge_bin = (
+        str(Path(lightning_dir) / "rwkv_peft_weight_merge")
+        if lightning_dir and (Path(lightning_dir) / "rwkv_peft_weight_merge").exists()
+        else shutil.which("rwkv_peft_weight_merge")
         or (
             str(Path("lightning/bundle/rwkv_peft_weight_merge"))
             if Path("lightning/bundle/rwkv_peft_weight_merge").exists()
             else ""
-        ),
+        )
+    )
+    default_quantize_bin = (
+        str(Path(lightning_dir) / "rwkv_quantize")
+        if lightning_dir and (Path(lightning_dir) / "rwkv_quantize").exists()
+        else shutil.which("rwkv_quantize")
+        or (
+            str(Path("lightning/bundle/rwkv_quantize"))
+            if Path("lightning/bundle/rwkv_quantize").exists()
+            else ""
+        )
+    )
+    parser.add_argument(
+        "--merge-bin",
+        default=default_merge_bin,
         help="Optional path to rwkv_peft_weight_merge binary (falls back to built-in NumPy ZIP64 merger)",
     )
     parser.add_argument(
@@ -889,12 +944,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--quantize-bin",
-        default=shutil.which("rwkv_quantize")
-        or (
-            str(Path("lightning/bundle/rwkv_quantize"))
-            if Path("lightning/bundle/rwkv_quantize").exists()
-            else ""
-        ),
+        default=default_quantize_bin,
         help="Path to rwkv_quantize binary",
     )
     args = parser.parse_args()
@@ -927,7 +977,7 @@ def main() -> int:
 
         adapter_path = args.adapter
         if adapter_path is None:
-            cache_dir = Path("adapters/dsh-searchreader-g1l-r32")
+            cache_dir = Path("adapters/dsh-searchreader-g1n-v3-r64")
             adapter_path = download_adapter(
                 _default_candidate_urls(args.adapter_url),
                 cache_dir / ADAPTER_FILENAME,

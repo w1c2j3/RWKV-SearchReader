@@ -92,8 +92,10 @@ JobResponse = RunningResponse | DoneResponse | FailedResponse
 
 class JobStore:
     def __init__(self, path: Path):
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path.resolve()
+        self._maint_lock = threading.Lock()
+        self._last_maintenance = 0.0
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("""CREATE TABLE IF NOT EXISTS jobs (
@@ -108,6 +110,23 @@ class JobStore:
             db.execute("CREATE INDEX IF NOT EXISTS job_events_job ON job_events(job_id, id)")
 
     @staticmethod
+    def _row_needs_expiry(row: sqlite3.Row, now: float) -> bool:
+        if row["state"] not in {"queued", "active"}:
+            return False
+        if row["deadline"] <= now:
+            return True
+        if row["state"] == "active" and row["heartbeat"] is not None and row["heartbeat"] < now - 60:
+            return True
+        return False
+
+    def _should_run_periodic_maintenance(self, now: float) -> bool:
+        with self._maint_lock:
+            if now - self._last_maintenance >= 15.0:
+                self._last_maintenance = now
+                return True
+            return False
+
+    @staticmethod
     def _event(db, ident, event, data):
         db.execute("INSERT INTO job_events(job_id,event,data) VALUES(?,?,?)",
                    (ident, event, json.dumps(data, ensure_ascii=False)))
@@ -120,11 +139,16 @@ class JobStore:
                 self._event(db, ident, event, data)
 
     def events(self, owner, ident, after=0):
+        now = time.time()
         with self.connection() as db:
-            self.maintenance(db, time.time())
             row = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (ident, owner)).fetchone()
             if row is None:
                 raise HTTPException(404, "Job not found")
+            if self._row_needs_expiry(row, now) or self._should_run_periodic_maintenance(now):
+                self.maintenance(db, now)
+                row = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (ident, owner)).fetchone()
+                if row is None:
+                    raise HTTPException(404, "Job not found")
             maximum = db.execute("SELECT COALESCE(MAX(id),0) FROM job_events WHERE job_id=?", (ident,)).fetchone()[0]
             if after > maximum:
                 raise HTTPException(400, "Last-Event-ID exceeds this job's latest event")
@@ -158,13 +182,14 @@ class JobStore:
         db.execute("DELETE FROM jobs WHERE finished < ?", (now - 86400,))
 
     def submit(self, owner, request, idem=None):
+        idem_clean = (str(idem).strip() or None) if idem is not None else None
         encoded = json.dumps(request, sort_keys=True, ensure_ascii=False)
         now = time.time()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self.maintenance(db, now)
-            if idem:
-                old = db.execute("SELECT * FROM jobs WHERE owner=? AND idem=?", (owner, idem)).fetchone()
+            if idem_clean:
+                old = db.execute("SELECT * FROM jobs WHERE owner=? AND idem=?", (owner, idem_clean)).fetchone()
                 if old:
                     if old["request"] != encoded:
                         raise HTTPException(409, "Idempotency-Key already used for another request")
@@ -174,7 +199,7 @@ class JobStore:
             if db.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','active')").fetchone()[0] >= 100:
                 raise HTTPException(503, "Queue full", headers={"Retry-After": "20"})
             ident = uuid.uuid4().hex
-            db.execute("INSERT INTO jobs(id,owner,idem,request,state,created,deadline) VALUES(?,?,?,?,'queued',?,?)", (ident, owner, idem, encoded, now, now+900))
+            db.execute("INSERT INTO jobs(id,owner,idem,request,state,created,deadline) VALUES(?,?,?,?,'queued',?,?)", (ident, owner, idem_clean, encoded, now, now+900))
             self._event(db, ident, "progress", {"stage": "queued", "message": "任务已排队"})
         return {"job_id": ident, "status": "running"}
 
@@ -183,11 +208,16 @@ class JobStore:
         return {"job_id": row["id"], "status": "running" if row["state"] in {"queued", "active"} else row["state"], **(json.loads(row["payload"]) if row["payload"] else {})}
 
     def get(self, owner, ident):
+        now = time.time()
         with self.connection() as db:
-            self.maintenance(db, time.time())
             row = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (ident, owner)).fetchone()
             if row is None:
                 raise HTTPException(404, "Job not found")
+            if self._row_needs_expiry(row, now) or self._should_run_periodic_maintenance(now):
+                self.maintenance(db, now)
+                row = db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (ident, owner)).fetchone()
+                if row is None:
+                    raise HTTPException(404, "Job not found")
             return self.public(row)
 
     def claim(self):
@@ -212,8 +242,24 @@ class JobStore:
                 self._event(db, ident, state, {"job_id": ident, "status": state, **payload})
 
 
+_JOB_STORES_GUARD = threading.Lock()
+_JOB_STORES: dict[str, JobStore] = {}
+
+
 def store():
-    return JobStore(Path(os.environ.get("SEARCH_READER_JOB_DB", str(get_settings().trace_directory / "jobs.sqlite3"))))
+    path = Path(
+        os.environ.get(
+            "SEARCH_READER_JOB_DB",
+            str(get_settings().trace_directory / "jobs.sqlite3"),
+        )
+    ).resolve()
+    key = str(path)
+    with _JOB_STORES_GUARD:
+        cached = _JOB_STORES.get(key)
+        if cached is None or not path.exists():
+            cached = JobStore(path)
+            _JOB_STORES[key] = cached
+        return cached
 
 
 def owner_for(authorization):

@@ -51,9 +51,10 @@ _LATEX_FRACTION_RE = re.compile(
 )
 _NUMBER_SUFFIX_RE = re.compile(
     r"\s*(?P<suffix>"
-    r"%|‰|万亿|千万|百万|十万|亿|万(?!分之)|千(?!分之)|百(?!分)|兆|"
+    r"%|‰|万亿|千亿|百亿|十亿|千万|百万|十万|亿|万(?!分之)|千(?!分之|米|克|瓦|伏|赫|字节|兆)|百(?!分)|兆|"
     r"trillions?(?![a-z])|billions?(?![a-z])|"
-    r"millions?(?![a-z])|thousands?(?![a-z])"
+    r"millions?(?![a-z])|thousands?(?![a-z])|"
+    r"[kmbt](?![a-z])"
     r")",
     flags=re.IGNORECASE,
 )
@@ -65,8 +66,15 @@ _NUMBER_SCALES = {
     "百万": Decimal(1000000),
     "千万": Decimal(10000000),
     "亿": Decimal(100000000),
+    "十亿": Decimal(1000000000),
+    "百亿": Decimal(10000000000),
+    "千亿": Decimal(100000000000),
     "兆": Decimal(1000000000000),
     "万亿": Decimal(1000000000000),
+    "k": Decimal(1000),
+    "m": Decimal(1000000),
+    "b": Decimal(1000000000),
+    "t": Decimal(1000000000000),
     "thousand": Decimal(1000),
     "thousands": Decimal(1000),
     "million": Decimal(1000000),
@@ -104,8 +112,10 @@ _ENGLISH_MONTHS = {
 }
 _CONTEXT_REFERENCE_RE = re.compile(
     r"它|它们|他们|她们|这个|那个|这些|那些|这两个|那两个|二者|两者|上述|前者|后者|"
-    r"该(?:模型|版本|公司|产品|事件|人物|项目)|"
-    r"^(?:那|那么|然后|为什么|什么时候|哪天|具体|价格呢|日期呢|版本呢)"
+    r"(?:这|那|该)(?:家|部|款|份|位|座|条|本|篇|项|套|台|辆|只|所|个)?(?:模型|版本|公司|企业|银行|医院|博物馆|商店|平台|网站|机构|产品|事件|人物|项目|电影|软件|框架|工具|政策|报告|合同|文档|论文|文件|城市|国家)|"
+    r"^(?:那|那么|然后|为什么|什么时候|哪天|具体|价格呢|日期呢|版本呢)|"
+    r"\b(?:that\s+(?:company|framework|model|software|city|movie|policy|document|file|person)|their\s+(?:next|latest|recent))\b",
+    flags=re.IGNORECASE,
 )
 _PREVIOUS_TURN_REFERENCE_RE = re.compile(
     r"^\s*(?:它|它们|他们|她们|这个|那个|这些|那些|这两个|那两个|"
@@ -124,14 +134,71 @@ _KNOWN_SECONDARY_HOSTS = (
 _FINAL_MODEL_STAGES = {
     "aggregate",
     "conversation",
+    "direct",
     "document",
     "finalize",
     "memory",
 }
 _OPEN_THINK_STAGES = {
     "branch_finalize",
+    "direct",
     "finalize",
 }
+_QUOTED_SEGMENT_RE = re.compile(
+    r"“[^”]*”|「[^」]*」|『[^』]*』|\"[^\"]*\"|'[^']*'"
+)
+_DIRECT_COUNTER_OVERRIDE_RE = re.compile(
+    r"请执行|而不是翻译|原始出处|找出处|找其|并查|再查|再找|打开网页|读取网页|"
+    r"(?<!不)(?<!不要)(?<!别)(?<!勿)(?<!无需)(?<!不用)(?:联网|上网|核对|查证|核实|检索|查找|搜索)|"
+    r"do\s+the\s+lookup|instead\s+of\s+translat|\bverify\b|\bsearch\s+for\b|\blook\s+up\b",
+    flags=re.IGNORECASE,
+)
+_NON_EXECUTION_DIRECT_NEGATION_RE = re.compile(
+    r"(?:不要|别|勿|无需|不用|不)(?:要)?(?:执行|查|查询|搜索|联网|访问|打开)(?:句中|句子|里面|其中|引文|下面|以下)?|"
+    r"do\s+not\s+(?:execute|perform|search|look\s+up)|"
+    r"don'?t\s+(?:execute|perform|search|look\s+up)",
+    flags=re.IGNORECASE,
+)
+_EXPLICIT_NO_WEB_RE = re.compile(
+    r"(?:不要|别|勿|无需)(?:联网|查资料|查询外部资料|搜索网络|上网搜索)|"
+    r"不用(?:查资料|查询外部资料|搜索网络|上网搜索)|"
+    r"(?:不要|别|无需|不用)(?:去)?(?:联网|上网)(?:查|搜|检索)|"
+    r"\bwithout\s+(?:web\s+)?search(?:ing)?\b|\bdo\s+not\s+search\b|\bdon'?t\s+search\b",
+    flags=re.IGNORECASE,
+)
+_TEXT_TRANSFORM_TASK_RE = re.compile(
+    r"翻译|译成|译为|改写|润色|转写|重写|概括|总结|提取|校对|纠错|"
+    r"\btranslat(?:e|ion)\b|\brewrite\b|\bparaphrase\b|\bsummariz(?:e|ation)\b",
+    flags=re.IGNORECASE,
+)
+_EXPLICIT_TARGET_LANGUAGE_RE = re.compile(
+    r"翻译|译成|译为|英文|英语|日文|日语|韩文|韩语|法文|法语|德文|德语|西班牙语|俄语|"
+    r"\btranslat(?:e|ion)\b|\bin\s+(?:english|chinese|japanese|korean|french|german|spanish|russian)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _explicit_non_execution_direct_task(question: str) -> str:
+    """Detect explicit non-execution or no-web meta-instructions outside quotes."""
+
+    text = " ".join(str(question or "").split()).strip()
+    if not text:
+        return ""
+    unquoted = _QUOTED_SEGMENT_RE.sub(" ", text)
+    outer = re.split(r"：|:(?!//)", unquoted, maxsplit=1)[0].strip()
+    if not outer:
+        return ""
+    if _DIRECT_COUNTER_OVERRIDE_RE.search(outer):
+        return ""
+    if _NON_EXECUTION_DIRECT_NEGATION_RE.search(outer) and _TEXT_TRANSFORM_TASK_RE.search(outer):
+        return "用户明确声明不执行句中请求，仅做文本处理"
+    if _EXPLICIT_NO_WEB_RE.search(outer) and not re.search(r"https?://", outer):
+        return "用户明确要求不联网查询外部资料"
+    return ""
+
+
+def _explicit_target_language_request(question: str) -> bool:
+    return bool(_EXPLICIT_TARGET_LANGUAGE_RE.search(str(question or "")))
 _SCOPE_ACCEPTANCE_RE = re.compile(
     r"^(?:都需要|都要|全部|全都要|所有|这些都要|就这些|都可以|都行)[。.!！?？]*$"
 )
@@ -250,13 +317,21 @@ def _normalize_numeric_markup(value: str) -> str:
     )
     text = re.sub(
         rf"\b({month_names})\.?(?=\s+\d{{1,2}}\b)",
-        lambda match: str(_ENGLISH_MONTHS[match.group(1).casefold()]),
+        lambda match: (
+            match.group(0)
+            if match.group(1) == "may"
+            else str(_ENGLISH_MONTHS[match.group(1).casefold()])
+        ),
         text,
         flags=re.IGNORECASE,
     )
     text = re.sub(
         rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({month_names})\.?\b",
-        lambda match: f"{match.group(1)} {_ENGLISH_MONTHS[match.group(2).casefold()]}",
+        lambda match: (
+            match.group(0)
+            if match.group(2) == "may"
+            else f"{match.group(1)} {_ENGLISH_MONTHS[match.group(2).casefold()]}"
+        ),
         text,
         flags=re.IGNORECASE,
     )
@@ -288,7 +363,12 @@ def _normalize_numeric_markup(value: str) -> str:
 
 def _normalized_number_pairs(value: str) -> list[tuple[str, str]]:
     value = _normalize_numeric_markup(value)
-    value = re.sub(r"\[S\d+\]", " ", value, flags=re.IGNORECASE)
+    value = re.sub(
+        r"[\[\【]\s*S\d+(?:\s*[,，、;；/\-–—~]\s*S?\d+)*\s*[\]\】]",
+        " ",
+        value,
+        flags=re.IGNORECASE,
+    )
     value = re.sub(r"(?m)^\s*(?:#{1,6}\s*)?\d{1,3}[.)、]\s+", "", value)
     normalized: list[tuple[str, str]] = []
     for match in _NUMBER_RE.finditer(value):
@@ -2505,6 +2585,12 @@ def _clean_final_answer(value: str) -> str:
         text,
     )
     text = re.sub(
+        r"<tool_call\b[^>]*>.*?</tool_call\s*>",
+        "",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    ).strip()
+    text = re.sub(
         r"[\[\【]\s*s(\d+)\s*[\]\】]",
         lambda match: f"[S{match.group(1)}]",
         text,
@@ -2872,8 +2958,20 @@ def _parse_research_plan_output(
 ) -> ResearchPlan:
     payload = _json_object_from_output(value, "plan")
     decision = str(payload.get("decision") or "").strip().casefold()
-    if decision not in {"search", "clarify"}:
+    if decision not in {"direct", "search", "clarify"}:
         raise SearchReaderError("plan", "RWKV returned an unknown plan decision")
+    reason = " ".join(str(payload.get("reason") or "").split()).strip()[:400]
+    goal = " ".join(str(payload.get("goal") or fallback_question).split()).strip()
+    if decision == "direct":
+        return ResearchPlan(
+            decision="direct",
+            goal=goal or fallback_question,
+            records=[],
+            queries=[],
+            scope_mode="fixed",
+            direct_urls=[],
+            reason=reason,
+        )
     scope_mode = str(payload.get("scope_mode") or "fixed").strip().casefold()
     if scope_mode not in {"fixed", "discover"}:
         scope_mode = "fixed"
@@ -2933,10 +3031,17 @@ def _parse_research_plan_output(
                 if title_key not in _normalized_text(record.subject):
                     record.subject = f"{title} {record.subject}"[:200]
 
+    raw_queries_val = payload.get("queries")
+    if isinstance(raw_queries_val, str):
+        raw_queries_list = [raw_queries_val]
+    elif isinstance(raw_queries_val, list):
+        raw_queries_list = raw_queries_val
+    else:
+        raw_queries_list = []
     queries = list(
         dict.fromkeys(
             " ".join(str(item).split()).strip()[:800]
-            for item in (payload.get("queries") or [])
+            for item in raw_queries_list
             if " ".join(str(item).split()).strip()
         )
     )[:max_queries]
@@ -2953,7 +3058,10 @@ def _parse_research_plan_output(
             suffix = original[len(anchor):] if original.casefold().startswith(anchor.casefold()) else ""
             if suffix and re.search(r"最新|当前|稳定|版本|日期|时间|发布|价格|名称|主题|更新|什么时候|多少", suffix):
                 records[0].subject = anchor
-                queries = [query.replace(original, anchor) for query in queries]
+                queries = [
+                    query if query.casefold() == original.casefold() else query.replace(original, anchor)
+                    for query in queries
+                ]
     url_queries = [
         item.split("#", 1)[0]
         for item in queries
@@ -2968,10 +3076,18 @@ def _parse_research_plan_output(
         match.group(0).rstrip(".,;:!?)）】》\"'")
         for match in re.finditer(r"https?://[^\s,，。；;、)）\"'<>]+", fallback_question)
     ]
+    raw_urls_val = payload.get("urls")
+    raw_urls_list = (
+        [raw_urls_val]
+        if isinstance(raw_urls_val, str)
+        else list(raw_urls_val)
+        if isinstance(raw_urls_val, list)
+        else []
+    )
     direct_urls = list(
         dict.fromkeys(
             " ".join(str(item).split()).strip()[:2000]
-            for item in [*(payload.get("urls") or []), *explicit_question_urls, *url_queries]
+            for item in [*raw_urls_list, *explicit_question_urls, *url_queries]
             if " ".join(str(item).split()).strip()
         )
     )[:10]
@@ -2981,7 +3097,6 @@ def _parse_research_plan_output(
         and not re.search(r"其他来源|第三方|以外|补充搜索", fallback_question)
     ):
         queries = []
-    goal = " ".join(str(payload.get("goal") or fallback_question).split()).strip()
     clarification = " ".join(str(payload.get("clarification") or "").split()).strip()[
         :1200
     ]
@@ -2994,6 +3109,7 @@ def _parse_research_plan_output(
             records=records,
             scope_mode="fixed",
             clarification=clarification,
+            reason=reason,
         )
     return ResearchPlan(
         decision="search",
@@ -3003,6 +3119,7 @@ def _parse_research_plan_output(
         scope_mode=scope_mode,
         direct_urls=direct_urls,
         fallback=(not queries and not direct_urls),
+        reason=reason,
     )
 
 
@@ -3048,7 +3165,16 @@ def _attach_missing_citations(answer: str, evidence: list[Evidence]) -> str:
     parts = re.split(r"([。！？!?；;\n]+)", answer)
     for index in range(0, len(parts), 2):
         clause = parts[index]
-        if not _normalized_text(clause) or clause.rstrip().endswith((":", "：")):
+        if not _normalized_text(clause):
+            continue
+        # Strip unknown/out-of-bounds [S99] or 【S99】 citations unconditionally first.
+        def _keep_valid_cit(m: re.Match[str]) -> str:
+            sid = f"S{m.group(1)}"
+            return f"[{sid}]" if sid in allowed else ""
+
+        clause = re.sub(r"[\[\【]\s*s(\d+)\s*[\]\】]", _keep_valid_cit, clause, flags=re.IGNORECASE)
+        parts[index] = clause
+        if clause.rstrip().endswith((":", "：")):
             continue
         referenced = [
             item.upper()
@@ -3195,22 +3321,33 @@ def _bind_retrieval_point_citations(
 def _context_retry_tokens(error: str, requested: int) -> int | None:
     """Recover when a compatible endpoint rejects input + requested output."""
 
+    text = str(error or "")
     match = re.search(
         r"maximum context length is\s+(\d+).*?requested\s+(\d+)\s+output tokens"
         r".*?at least\s+(\d+)\s+input tokens",
-        str(error or ""),
+        text,
         flags=re.IGNORECASE | re.DOTALL,
     )
-    if not match:
-        return None
-    context_tokens = int(match.group(1))
-    input_tokens = int(match.group(3))
-    available = context_tokens - input_tokens - 256
-    conservative = requested // 2
-    retry = min(available, conservative)
-    if retry < 128 or retry >= requested:
-        return None
-    return retry
+    if match:
+        context_tokens = int(match.group(1))
+        input_tokens = int(match.group(3))
+        available = context_tokens - input_tokens - 256
+        conservative = requested // 2
+        retry = min(available, conservative)
+        if retry < 128 or retry >= requested:
+            return None
+        return retry
+    if re.search(
+        r"context[_\s-]*(?:length|window|size)|exceeds the available context|n_ctx|"
+        r"max_tokens.*(?:exceed|large|limit|maximum|greater|too\s+(?:high|big|many))|"
+        r"(?:exceed|too\s+many).*tokens",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        conservative = requested // 2
+        if 128 <= conservative < requested:
+            return conservative
+    return None
 
 
 def _bind_query_subjects(queries: list[str], points: list[str], records: list[ResearchRecord]) -> list[str]:
@@ -3407,7 +3544,7 @@ class RWKVReader:
 
     def _complete(self, user: str, *, max_tokens: int, stage: str,
                   observation: dict[str, object] | None = None) -> str:
-        if self.output_locale and stage in _FINAL_MODEL_STAGES:
+        if self.output_locale and stage in _FINAL_MODEL_STAGES and stage != "direct":
             user += f"\n\n回答语言要求：使用 {self.output_locale} 回答正文。"
         call_id = self._next_call_id()
         started_at = datetime.now().astimezone().isoformat(timespec="milliseconds")
@@ -3519,15 +3656,129 @@ class RWKVReader:
             if session is not None:
                 session.close()
 
-    def plan_research(self, question: str) -> ResearchPlan:
-        """Let RWKV define scope, records, and search queries in a single pass."""
+    def _stream_complete(
+        self,
+        user: str,
+        *,
+        max_tokens: int,
+        stage: str,
+        on_delta: Callable[[str], None],
+        on_reasoning_delta: Callable[[str], None] | None = None,
+    ) -> tuple[str, int]:
+        """Stream a final/direct answer with pre-first-delta context retry and full call tracing."""
 
+        protocol = (
+            self.settings.final_protocol
+            if stage in _FINAL_MODEL_STAGES
+            else self.settings.rwkv_protocol
+        )
+        use_thinking = self._thinking_for_stage(stage)
+        output_tokens = max_tokens
+        for attempt in range(4):
+            call_id = self._next_call_id()
+            started_at = datetime.now().astimezone().isoformat(timespec="milliseconds")
+            stream_started = time.perf_counter()
+            client = self._client(stage)
+            base_url = getattr(client, "base_url", "") or self._model_profile(stage)[0]
+            model = getattr(client, "model", "") or self._model_profile(stage)[2]
+            parts: list[str] = []
+            with self._call_lock:
+                self._inflight_by_url[base_url] = self._inflight_by_url.get(base_url, 0) + 1
+            try:
+                stream_kwargs: dict[str, object] = {
+                    "user": user,
+                    "max_tokens": output_tokens,
+                    "temperature": self.settings.rwkv_temperature,
+                    "stage": stage,
+                    "protocol": protocol,
+                    "thinking": use_thinking,
+                }
+                if on_reasoning_delta is not None:
+                    stream_kwargs["on_reasoning_delta"] = on_reasoning_delta
+                try:
+                    stream = client.stream_answer(**stream_kwargs)
+                except TypeError:
+                    stream_kwargs.pop("on_reasoning_delta", None)
+                    stream = client.stream_answer(**stream_kwargs)
+                for delta in stream:
+                    parts.append(delta)
+                    on_delta(delta)
+                answer = "".join(parts)
+                self._record_call(
+                    {
+                        "call_id": call_id,
+                        "stage": stage,
+                        "status": "ok",
+                        "started_at": started_at,
+                        "model": model,
+                        "base_url": base_url,
+                        "protocol": protocol,
+                        "stream": True,
+                        "elapsed_ms": round((time.perf_counter() - stream_started) * 1000, 1),
+                        "max_tokens": output_tokens,
+                        "temperature": self.settings.rwkv_temperature,
+                        "input": user,
+                        "output": answer,
+                    }
+                )
+                return answer, output_tokens
+            except Exception as exc:
+                self._record_call(
+                    {
+                        "call_id": call_id,
+                        "stage": stage,
+                        "status": "error",
+                        "started_at": started_at,
+                        "model": model,
+                        "base_url": base_url,
+                        "protocol": protocol,
+                        "stream": True,
+                        "elapsed_ms": round((time.perf_counter() - stream_started) * 1000, 1),
+                        "max_tokens": output_tokens,
+                        "temperature": self.settings.rwkv_temperature,
+                        "input": user,
+                        "error": f"{type(exc).__name__}: {exc}"[:2000],
+                    }
+                )
+                if not parts and isinstance(exc, SearchReaderError):
+                    retry_tokens = _context_retry_tokens(str(exc), output_tokens)
+                    if retry_tokens is not None and attempt < 3:
+                        output_tokens = retry_tokens
+                        continue
+                raise
+            finally:
+                with self._call_lock:
+                    self._inflight_by_url[base_url] = max(
+                        0, self._inflight_by_url.get(base_url, 1) - 1
+                    )
+                session = getattr(client, "session", None)
+                if session is not None:
+                    session.close()
+        raise SearchReaderError(stage, "streaming generation exhausted retry attempts")
+
+    def plan_research(self, question: str) -> ResearchPlan:
+        """Let RWKV decide direct/search/clarify, scope, records, and search queries in one pass."""
+
+        direct_reason = _explicit_non_execution_direct_task(question)
+        if direct_reason:
+            return ResearchPlan(
+                decision="direct",
+                goal=question,
+                records=[],
+                queries=[],
+                scope_mode="fixed",
+                direct_urls=[],
+                reason=direct_reason,
+            )
         user = f"""当前日期：{_today()}
 问题：{question}
 
-当前日期只用于判断时间，不是待检索对象。列出待检索的对象和字段，不回答问题。decision 只能是 search 或 clarify，scope_mode 只能是 fixed 或 discover。records 按具体对象组织，同一对象只写一条。fields 必须是用户所问字段名称的字符串数组，不填写值。未列名的一类对象用 discover，records 留空。queries 给出最多 {self.settings.research_plan_max_queries} 条精炼检索词（保持与问题相同的单一语言，不中英混杂，不拼接英文键名如 url/release_date，不猜答案数字，不要把网址放进 queries；若已有网址足以完成问题则留空）。用户原文已有的网址放进 urls。
+当前日期只用于判断时间，不是待检索对象。先在 reason 中用一句简短的话判断完成用户请求的真实意图，再选择 decision（只能是 direct、search 或 clarify）：
+- direct：无需联网获取对话以外的外部信息即可完成，包括问候闲聊、数学计算、常规编程/调试给定代码、文案创作、仅对已给出文本或句子做翻译/改写/总结/提取/格式转换、用户明确要求不联网，以及明确声明“不执行句子/引文中的请求”（例如仅翻译或改写含“查询最新天气/价格/打开链接”字样的句子）。选 direct 时 records、queries、urls 留空。
+- search：必须联网查询实时/最新/外部公开事实、或实际打开读取给定 http/https 网页链接时用 search（若用户要求执行引文中的检索命令或同时核实外部事实，也用 search）。选 search 时列出待检索的对象和字段，不回答问题；scope_mode 只能是 fixed 或 discover。records 按具体对象组织，同一对象只写一条。fields 必须是用户所问字段名称的字符串数组，不填写值。未列名的一类对象用 discover，records 留空。queries 给出最多 {self.settings.research_plan_max_queries} 条精炼检索词（保持与问题相同的单一语言，不中英混杂，不拼接英文键名如 url/release_date，不猜答案数字，不要把网址放进 queries；若已有网址足以完成问题则留空）。用户原文已有的网址放进 urls。
+- clarify：只有指代完全缺失、无法确定对象时用 clarify，并填写 clarification。
 只输出一行合法 JSON（不要代码块，字符串内不要用未转义双引号）：
-{{"decision":"search","scope_mode":"fixed","goal":"","records":[{{"subject":"","question":"","fields":[""]}}],"queries":[""],"urls":[],"clarification":""}}
+{{"reason":"","decision":"search","scope_mode":"fixed","goal":"","records":[{{"subject":"","question":"","fields":[""]}}],"queries":[""],"urls":[],"clarification":""}}
 待检索项 JSON："""
         output = self._complete(user, max_tokens=768, stage="plan")
         plan = _parse_research_plan_output(
@@ -3535,7 +3786,20 @@ class RWKVReader:
             question,
             self.settings.research_plan_max_queries,
         )
-        if plan.decision == "clarify" and not self.clarification_required(question):
+        if plan.decision == "direct":
+            return plan
+        if plan.decision == "clarify" and (
+            not plan.clarification.strip()
+            or (
+                bool(
+                    re.search(
+                        r"各个|所有|哪些|有哪些|某类|一类|类别|旗下|都分别|各自",
+                        question,
+                    )
+                )
+                and not self.clarification_required(question)
+            )
+        ):
             plan = ResearchPlan(
                 decision="search",
                 goal=plan.goal or question,
@@ -3619,7 +3883,7 @@ class RWKVReader:
                     plan.fallback = True
             plan.scope_mode = "discover"
             plan.records = []
-        elif plan.decision == "search" and plan.fallback:
+        elif plan.decision == "search" and plan.fallback and plan.records:
             try:
                 designed_queries, designed_points = self.design_record_queries(
                     question,
@@ -4309,7 +4573,7 @@ B：无关
         decision = str(output or "").strip().upper()
         related = decision.startswith("A")
         independent = decision.startswith("B")
-        if independent and not _needs_previous_turn_context(question):
+        if independent:
             return question
         if related:
             if subjects and any(
@@ -4324,12 +4588,13 @@ B：无关
                 return f"此前已确认：{anchor}；当前追问：{question}"[:8000]
             if subjects:
                 return f"关于{'、'.join(subjects[:8])}，{question}"[:8000]
-            if previous_question and _needs_previous_turn_context(question):
+            if previous_question:
                 anchored = _bind_previous_question_anchor(question, previous_question)
                 if anchored and anchored != question:
                     return anchored[:8000]
-                previous_question = previous_question.rstrip("。.!！?？")
-                return f"上一问：{previous_question}；当前追问：{question}"[:8000]
+                if previous_anchor:
+                    previous_question = previous_question.rstrip("。.!！?？")
+                    return f"上一问：{previous_question}；当前追问：{question}"[:8000]
             return question
         if _needs_previous_turn_context(question):
             if subjects:
@@ -4338,8 +4603,9 @@ B：无关
                 anchored = _bind_previous_question_anchor(question, previous_question)
                 if anchored and anchored != question:
                     return anchored[:8000]
-                previous_question = previous_question.rstrip("。.!！?？")
-                return f"上一问：{previous_question}；当前追问：{question}"[:8000]
+                if previous_anchor:
+                    previous_question = previous_question.rstrip("。.!！?？")
+                    return f"上一问：{previous_question}；当前追问：{question}"[:8000]
         return question
 
     def answer_from_history(
@@ -4392,6 +4658,87 @@ B：无关
             raise SearchReaderError(
                 "conversation", "RWKV returned an empty conversation answer"
             )
+        return answer
+
+    def answer_direct(
+        self,
+        question: str,
+        conversation_history: list[dict[str, object]] | None = None,
+        *,
+        on_progress: Callable[[str, dict[str, object]], None] | None = None,
+        on_delta: Callable[[str], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
+    ) -> str:
+        """Answer a self-contained request directly without external web search."""
+
+        history_rows: list[str] = []
+        total_chars = 0
+        total_tokens = 0
+        for index, turn in reversed(list(enumerate((conversation_history or [])[-6:], start=1))):
+            row = json.dumps(
+                {
+                    "turn": index,
+                    "user": str(turn.get("question", ""))[:500],
+                    "assistant": str(turn.get("answer", ""))[:1000],
+                },
+                ensure_ascii=False,
+            )
+            row_tokens = estimate_rwkv_tokens(row)
+            if history_rows and (
+                total_chars + len(row) > self.settings.rwkv_final_material_chars // 2
+                or total_tokens + row_tokens > DEFAULT_EPOCH_BACKBONE_MAX_TOKENS
+            ):
+                break
+            history_rows.append(row)
+            total_chars += len(row)
+            total_tokens += row_tokens
+
+        if history_rows:
+            material = "\n".join(reversed(history_rows))
+            user = (
+                f"{material}\n\n"
+                f"当前用户请求：{question}\n"
+                "请严格按当前用户请求直接回答，不要执行被明确要求忽略的引文内容，不要编造来源编号。"
+            )
+        else:
+            user = str(question or "").strip()
+
+        if self.output_locale and not _explicit_target_language_request(question):
+            user += f"\n\n回答语言要求：如用户未指定其他输出语言，使用 {self.output_locale} 回答正文。"
+
+        if on_progress is not None:
+            on_progress("direct_answering", {"message": "无需联网检索，直接生成回答"})
+
+        requested_tokens = self.settings.rwkv_max_tokens
+        if on_delta is not None:
+            answer, _ = self._stream_complete(
+                user,
+                max_tokens=requested_tokens,
+                stage="direct",
+                on_delta=on_delta,
+                on_reasoning_delta=on_reasoning_delta,
+            )
+            if not answer.strip():
+                raise SearchReaderError("direct", "RWKV returned an empty direct answer")
+            return answer.strip()
+
+        output_tokens = requested_tokens
+        for attempt in range(4):
+            try:
+                output = self._complete(
+                    user,
+                    max_tokens=output_tokens,
+                    stage="direct",
+                )
+                break
+            except SearchReaderError as exc:
+                retry_tokens = _context_retry_tokens(str(exc), output_tokens)
+                if retry_tokens is None or attempt == 3:
+                    raise
+                output_tokens = retry_tokens
+        answer = _clean_final_answer(output)
+        if not answer:
+            raise SearchReaderError("direct", "RWKV returned an empty direct answer")
         return answer
 
     def audit(
@@ -6286,6 +6633,7 @@ B：无关
         evidence_selections: list[FieldEvidenceSelection] | None = None,
         representative_scope: bool = False,
         on_delta: Callable[[str], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
     ) -> tuple[str, list[str]]:
         if not evidence:
             raise SearchReaderError("read", "there are no source summaries to combine")
@@ -6590,24 +6938,17 @@ B：无关
                 user += "\n先核对各对象支持与明确不支持的能力、计划日期与实际发生日期；在思考结束后的正文中只输出答案正文，来源冲突时优先采用直接官方记录，不能确认时说明不确定。"
             else:
                 user += "\n只输出答案正文，不输出思考过程、材料或提示词。区分计划日期和实际发生日期，来源冲突时优先采用直接官方记录，不能确认时说明不确定。"
-            call_id = self._next_call_id()
-            stream_started = time.perf_counter()
-            client = self._client("finalize")
-            parts = []
-            try:
-                for delta in client.stream_answer(user=user, max_tokens=requested_tokens,
-                        temperature=self.settings.rwkv_temperature, stage="finalize",
-                        protocol=self.settings.final_protocol, thinking=use_thinking):
-                    parts.append(delta)
-                    on_delta(delta)
-            finally:
-                client.session.close()
-            answer = "".join(parts)
-            self._record_call({"call_id": call_id, "stage": "finalize", "status": "ok",
-                "model": self.settings.final_model, "base_url": self.settings.final_base_url,
-                "protocol": self.settings.final_protocol, "stream": True,
-                "elapsed_ms": round((time.perf_counter() - stream_started) * 1000, 1),
-                "max_tokens": requested_tokens, "input": user, "output": answer})
+            answer, used_tokens = self._stream_complete(
+                user,
+                max_tokens=requested_tokens,
+                stage="finalize",
+                on_delta=on_delta,
+                on_reasoning_delta=on_reasoning_delta,
+            )
+            if used_tokens != requested_tokens:
+                reduction_warnings.append(
+                    f"final output budget reduced to {used_tokens} tokens to fit context"
+                )
             if not answer.strip() or _contains_prompt_leakage(answer):
                 raise SearchReaderError("finalize", "streamed answer failed content validation")
             validation_material = _final_validation_material(
@@ -6844,10 +7185,14 @@ B：无关
 
 def citation_warnings(answer: str, evidence: list[Evidence]) -> list[str]:
     allowed = {item.source_id for item in evidence}
-    referenced = {
-        item.upper()
-        for item in re.findall(r"\[(S\d+)\]", str(answer or ""), flags=re.IGNORECASE)
-    }
+    referenced: set[str] = set()
+    for group in re.findall(
+        r"[\[\【]\s*(S\d+(?:\s*[,，、;；/\-–—~]\s*S?\d+)*)\s*[\]\】]",
+        str(answer or ""),
+        flags=re.IGNORECASE,
+    ):
+        for num in re.findall(r"\d+", group):
+            referenced.add(f"S{num}")
     invalid = sorted(referenced - allowed)
     warnings: list[str] = []
     if invalid:

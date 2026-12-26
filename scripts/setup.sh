@@ -4,10 +4,10 @@ set -euo pipefail
 # One-command full setup for RWKV-SearchReader after `git clone`:
 #   1. Installs/syncs Python environment (`uv sync --dev` or `.venv` pip fallback)
 #   2. Optionally fetches prebuilt `rwkv_lighting_cuda` Linux x86_64 bundle if missing
-#   3. Auto-downloads RWKV-7 G1L 7.2B base checkpoint (`BlinkDL/rwkv7-g1`) +
-#      trained DSH-native NoRA adapter (`chase-jay/rwkv7-g1l-dsh-searchreader-nora`)
+#   3. Auto-downloads RWKV-7 G1N 7.2B base checkpoint (`BlinkDL/rwkv7-g1`) +
+#      trained SearchReader v3 Ortho-LoRA / NoRA adapter (`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`)
 #      with automatic `hf-mirror.com` fallback & resume, then offline-merges all 192
-#      NoRA matrices into `models/rwkv7-g1l-7.2b-dsh-r32-merged.pth` (zero PyTorch needed)
+#      NoRA matrices into `models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth` (zero PyTorch needed)
 #   4. Generates `.env.local` (`chmod 600`) matched to local GPU count & merged weights
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,7 +16,7 @@ cd "${REPO_ROOT}"
 SKIP_WEIGHTS=0
 SKIP_ENGINE=0
 CLEANUP_BASE=0
-LIGHTNING_RELEASE_TAG="${RWKV_LIGHTNING_VERSION:-v1.8.13}"
+LIGHTNING_RELEASE_TAG="${RWKV_LIGHTNING_VERSION:-v1.8.25}"
 LIGHTNING_CUDA_TAG="${RWKV_LIGHTNING_CUDA_TAG:-cuda12.9}"
 
 usage() {
@@ -32,8 +32,8 @@ Options:
 Environment overrides:
   DEEPSEEK_API_KEY       Written directly into .env.local if provided
   HF_ENDPOINT            Hugging Face mirror (e.g. https://hf-mirror.com; auto-fallback enabled by default)
-  BASE_MODEL_PATH        Reuse an existing rwkv7-g1l-7.2b-20261031-ctx34304.pth on disk
-  MERGED_MODEL_PATH      Custom output path (default: models/rwkv7-g1l-7.2b-dsh-r32-merged.pth)
+  BASE_MODEL_PATH        Reuse an existing rwkv7-g1n-7.2b-20261212-ctx65536.pth on disk
+  MERGED_MODEL_PATH      Custom output path (default: models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth)
   RWKV_NUM_GPUS          Override detected GPU count for .env.local endpoint URLs
 EOF
 }
@@ -104,7 +104,7 @@ elif [[ "${SKIP_ENGINE}" -eq 0 && "$(uname -s)" == "Linux" && "$(uname -m)" == "
   mkdir -p "${REPO_ROOT}/lightning"
   echo "  Attempting to download prebuilt engine: ${ARCHIVE_URL}"
   if "${PY_BIN}" -c "
-import sys, tarfile, urllib.request
+import hashlib, sys, tarfile, urllib.request
 from pathlib import Path
 url, dest_dir = sys.argv[1], Path(sys.argv[2])
 tar_path = dest_dir / 'bundle.tar.gz'
@@ -115,17 +115,33 @@ with urllib.request.urlopen(req, timeout=20) as r, tar_path.open('wb') as out:
         if not b:
             break
         out.write(b)
+try:
+    sreq = urllib.request.Request(url + '.sha256', headers={'User-Agent': 'rwkv-search-reader/0.2'})
+    with urllib.request.urlopen(sreq, timeout=15) as sr:
+        expected = sr.read().decode('utf-8').strip().split()[0].lower()
+    if len(expected) == 64:
+        h = hashlib.sha256()
+        with tar_path.open('rb') as fh:
+            for chunk in iter(lambda: fh.read(4 << 20), b''):
+                h.update(chunk)
+        if h.hexdigest().lower() != expected:
+            raise RuntimeError(f'SHA256 mismatch: {h.hexdigest()} != {expected}')
+except urllib.error.HTTPError:
+    pass
 with tarfile.open(tar_path, 'r:gz') as tf:
-    tf.extractall(dest_dir)
+    if sys.version_info >= (3, 12):
+        tf.extractall(dest_dir, filter='data')
+    else:
+        tf.extractall(dest_dir)
 tar_path.unlink(missing_ok=True)
-" "${ARCHIVE_URL}" "${REPO_ROOT}/lightning" 2>/dev/null; then
+" "${ARCHIVE_URL}" "${REPO_ROOT}/lightning"; then
     chmod +x "${REPO_ROOT}/lightning/bundle/"rwkv_* 2>/dev/null || true
     HAS_ENGINE=1
     echo "  [ok] Prebuilt rwkv_lighting_cuda extracted to lightning/bundle/"
   else
     rm -f "${REPO_ROOT}/lightning/bundle.tar.gz"
     echo "  [note] Could not auto-download prebuilt rwkv_lighting_cuda from GitHub (network/firewall)."
-    echo "         If running G1L locally, grab ${ARCHIVE_NAME} from:"
+    echo "         If running locally with Lightning, grab ${ARCHIVE_NAME} from:"
     echo "         https://github.com/Alic-Li/rwkv_lightning_cuda/releases"
     echo "         and extract into ${REPO_ROOT}/lightning/ (or point RWKV_LIGHTNING_DIR to your build)."
   fi
@@ -153,20 +169,23 @@ JOINED_URLS="$(IFS=','; echo "${URLS[*]}")"
 if [[ ! -f "${REPO_ROOT}/.env.local" ]]; then
   cp "${REPO_ROOT}/.env.example" "${REPO_ROOT}/.env.local"
   chmod 600 "${REPO_ROOT}/.env.local"
-  "${PY_BIN}" - "${REPO_ROOT}/.env.local" "${JOINED_URLS}" "${DEEPSEEK_API_KEY:-}" <<'PY'
+  MERGED_MODEL_STEM="$(basename "${MERGED_MODEL_PATH:-models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth}" .pth)"
+  "${PY_BIN}" - "${REPO_ROOT}/.env.local" "${JOINED_URLS}" "${DEEPSEEK_API_KEY:-}" "${MERGED_MODEL_STEM}" <<'PY'
 from pathlib import Path
 import sys
 
 env_path = Path(sys.argv[1])
 urls = sys.argv[2]
 ds_key = sys.argv[3]
+model_stem = sys.argv[4] or "rwkv7-g1n-7.2b-searchreader-v3-merged"
 
 updates = {
     "SEARCH_READER_EXECUTION_MODE": "dsh_agent",
     "SEARCH_READER_RWKV_BASE_URL": urls,
     "SEARCH_READER_ROUTER_BASE_URL": urls,
-    "SEARCH_READER_RWKV_MODEL": "rwkv7-g1l-7.2b-dsh-r32-merged",
-    "SEARCH_READER_ROUTER_MODEL": "rwkv7-g1l-7.2b-dsh-r32-merged",
+    "SEARCH_READER_RWKV_MODEL": model_stem,
+    "SEARCH_READER_ROUTER_MODEL": model_stem,
+    "SEARCH_READER_RWKV_CONTEXT_WINDOW": "65536",
     "SEARCH_READER_RWKV_API_KEY": "",
     "SEARCH_READER_ROUTER_API_KEY": "",
 }
@@ -220,7 +239,7 @@ PY
 fi
 
 if [[ "${SKIP_WEIGHTS}" -eq 0 ]]; then
-  echo "==> [4/4] Downloading & offline-merging RWKV-7 G1L + DSH-native NoRA weights..."
+  echo "==> [4/4] Downloading & offline-merging RWKV-7 G1N 7.2B + SearchReader v3 Ortho-LoRA/NoRA weights..."
   MERGE_ARGS=()
   if [[ "${CLEANUP_BASE}" -eq 1 ]]; then
     MERGE_ARGS+=(--cleanup-base)
@@ -235,9 +254,12 @@ cat <<EOF
 ====================================================================
   RWKV-SearchReader is ready!
 ====================================================================
-  1. Ensure DEEPSEEK_API_KEY is set in .env.local
-  2. Start the RWKV-7 G1L inference engine (Terminal 1):
-       bash deploy/launch_answer.sh
+  1. Ensure DEEPSEEK_API_KEY (or TAVILY_API_KEY / SEARXNG_BASE_URL) is set in .env.local
+  2. Start the RWKV-7 G1N 7.2B inference engine (Terminal 1):
+       - rwkv_lightning_cuda:
+           bash deploy/launch_answer.sh
+       - irwkv (MUST merge weights first -> convert to HF safetensors -> irwkv serve):
+           See README.md "引擎 B：irwkv"
   3. Start the SearchReader Web UI & API server (Terminal 2):
        .venv/bin/rwkv-search-reader-api
      Then open: http://127.0.0.1:8790

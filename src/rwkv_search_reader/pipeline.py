@@ -102,8 +102,10 @@ def _history_only_request(question: str) -> bool:
     """Conservatively recognize requests that operate on this chat itself."""
 
     text = " ".join(str(question or "").split()).strip()
+    if not text or _EXPLICIT_WEB_RE.search(text) or re.search(r"https?://", text):
+        return False
     return bool(
-        text and _HISTORY_REFERENCE_RE.search(text) and _HISTORY_SUMMARY_RE.search(text)
+        _HISTORY_REFERENCE_RE.search(text) and _HISTORY_SUMMARY_RE.search(text)
     )
 
 
@@ -760,26 +762,6 @@ class SearchReaderPipeline:
                         },
                     )
                 return result
-            effective_question = normalized
-            if history and self.reader.contextualization_required(normalized):
-                emit(
-                    "contextualizing",
-                    {"turn_count": len(history), "message": "正在衔接此前对话"},
-                )
-                try:
-                    effective_question = self.reader.contextualize(normalized, history)
-                except SearchReaderError as exc:
-                    pipeline_warnings.append(
-                        f"conversation context degraded: {exc}"[:500]
-                    )
-                emit(
-                    "context_resolved",
-                    {
-                        "turn_count": len(history),
-                        "resolved_question": effective_question,
-                    },
-                )
-
             web_enabled = not local_passages or bool(
                 _EXPLICIT_WEB_RE.search(normalized)
             )
@@ -787,7 +769,11 @@ class SearchReaderPipeline:
                 if self.settings.execution_mode == "dsh_agent":
                     from .dsh_agent import DshWebAgent
 
-                    agent = DshWebAgent(self.settings, self.provider)
+                    agent = DshWebAgent(
+                        self.settings,
+                        self.provider,
+                        call_observer=self.reader.call_observer,
+                    )
                     return agent.run(
                         normalized,
                         session_id=session_id,
@@ -810,6 +796,25 @@ class SearchReaderPipeline:
                         on_reasoning_delta=on_reasoning_delta,
                         on_sources=on_sources,
                     )
+            effective_question = normalized
+            if history and self.reader.contextualization_required(normalized):
+                emit(
+                    "contextualizing",
+                    {"turn_count": len(history), "message": "正在衔接此前对话"},
+                )
+                try:
+                    effective_question = self.reader.contextualize(normalized, history)
+                except SearchReaderError as exc:
+                    pipeline_warnings.append(
+                        f"conversation context degraded: {exc}"[:500]
+                    )
+                emit(
+                    "context_resolved",
+                    {
+                        "turn_count": len(history),
+                        "resolved_question": effective_question,
+                    },
+                )
             research_plan = None
             representative_scope = False
             if (
@@ -841,10 +846,7 @@ class SearchReaderPipeline:
                 else:
                     if (
                         research_plan.decision == "clarify"
-                        and (
-                            not self.reader.clarification_required(effective_question)
-                            or bool(self.reader.prior_facts(history))
-                        )
+                        and not research_plan.clarification.strip()
                     ):
                         research_plan = ResearchPlan(
                             decision="search",
@@ -867,6 +869,7 @@ class SearchReaderPipeline:
                         "plan_completed",
                         {
                             "decision": research_plan.decision,
+                            "reason": research_plan.reason,
                             "scope_mode": research_plan.scope_mode,
                             "goal": research_plan.goal,
                             "queries": research_plan.queries,
@@ -882,13 +885,57 @@ class SearchReaderPipeline:
                                 for record in research_plan.records
                             ],
                             "message": (
-                                "问题范围需要用户补充"
+                                "无需联网检索，直接作答"
+                                if research_plan.decision == "direct"
+                                else "问题范围需要用户补充"
                                 if research_plan.decision == "clarify"
                                 else "已经形成可执行的检索计划"
                             ),
                         },
                     )
                 timings["plan"] = round((time.perf_counter() - stage) * 1000, 1)
+                if research_plan and research_plan.decision == "direct":
+                    direct_started = time.perf_counter()
+                    answer = self.reader.answer_direct(
+                        effective_question,
+                        conversation_history=history,
+                        on_progress=emit,
+                        on_delta=on_delta,
+                        on_reasoning_delta=on_reasoning_delta,
+                    )
+                    timings["direct"] = round(
+                        (time.perf_counter() - direct_started) * 1000, 1
+                    )
+                    timings["total"] = round((time.perf_counter() - started) * 1000, 1)
+                    emit("completed", {"duration_ms": timings["total"]})
+                    result = PipelineResult(
+                        request_id=request_id,
+                        session_id=session_id,
+                        question=normalized,
+                        answer=answer,
+                        queries=[],
+                        sources=[],
+                        evidence=[],
+                        retrieval_mode="direct",
+                        search_provider="",
+                        reader_mode="rwkv-direct-answer",
+                        degraded=False,
+                        warnings=pipeline_warnings,
+                        timings_ms=timings,
+                        trace=trace,
+                    )
+                    if self.settings.trace_enabled:
+                        append_trace(
+                            self.settings.trace_directory,
+                            {
+                                "schema_version": "rwkv-search-reader.trace.v2",
+                                "status": "ok",
+                                **result.to_dict(),
+                                "configuration": configuration,
+                                "model_calls": self.reader.call_records(),
+                            },
+                        )
+                    return result
                 if research_plan and research_plan.decision == "clarify":
                     timings["total"] = round((time.perf_counter() - started) * 1000, 1)
                     emit(
@@ -1237,7 +1284,7 @@ class SearchReaderPipeline:
                     },
                 )
                 document_sources, document_chunks = _document_sources(
-                    local_passages, effective_question, len(chunks) + 1
+                    local_passages, effective_question, len(sources) + 1
                 )
                 sources.extend(document_sources)
                 chunks.extend(document_chunks)
@@ -1793,6 +1840,11 @@ class SearchReaderPipeline:
                 evidence_selections=evidence_selections,
                 representative_scope=representative_scope,
                 **({"on_delta": on_delta} if on_delta is not None else {}),
+                **(
+                    {"on_reasoning_delta": on_reasoning_delta}
+                    if on_reasoning_delta is not None
+                    else {}
+                ),
             )
             timings["finalize"] = round((time.perf_counter() - stage) * 1000, 1)
             timings["total"] = round((time.perf_counter() - started) * 1000, 1)

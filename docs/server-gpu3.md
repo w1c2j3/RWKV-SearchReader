@@ -20,10 +20,10 @@
 训练完成的 NoRA 适配器可通过 `rwkv_peft_weight_merge`（纯 CPU 无损合并 `W' = W + scale * B @ A`，自动校验基座 SHA256 与张量数）直接合入基座 `.pth` 后由 `--model-path` 直接加载，无需运行时 `adapter_id`：
 
 ```bash
-/home/rwkv/g1l-harbor-eval/tools/rwkv_peft_weight_merge \
+rwkv_peft_weight_merge \
   --method nora \
-  --model /home/rwkv/g1l-harbor-eval/weights/rwkv7-g1l-7.2b-20261031-ctx34304.pth \
-  --adapter /home/rwkv/g1l-harbor-eval/adapters/dsh-searchreader-g1l-r32/adapter-final.pth \
+  --model models/rwkv7-g1l-7.2b-20261031-ctx34304.pth \
+  --adapter adapters/dsh-searchreader-g1l-r32/dsh-searchreader-g1l-r32-adapter.pth \
   --output /dev/shm/rwkv7-g1l-7.2b-dsh-r32-merged.pth \
   --threads 16
 ```

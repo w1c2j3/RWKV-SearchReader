@@ -1,31 +1,30 @@
-# DSH-Native NoRA Adapter (`dsh-searchreader-g1l-r32`)
+# DSH-Native NoRA Adapter (`dsh-searchreader-g1l-r32`) [已归档 / Archived]
 
-本目录保存 `RWKV-SearchReader` 针对 **DeepSeek Harness (`dsh-rwkv-wire-think-v2.0`)** 原生续写协议微调的 **RWKV-7 G1L 7.2B NoRA 适配器**元数据与自动下载合并指引（外部使用者无需自行训练）。
+> [!WARNING]
+> **已归档（Legacy G1L 权重）**：本目录对应的 RWKV-7 G1L `r32` 适配器已被 **RWKV-7 G1N 7.2B (`ctx65536`) SearchReader v3 Ortho-LoRA (`r=64`)** 全面替代。
+> 仓库默认的 `scripts/setup.sh`、`scripts/merge_dsh_nora.py` 和 `deploy/launch_answer.sh` 现已默认面向 **G1N v3**。
+> 新部署请直接使用 **[`adapters/dsh-searchreader-g1n-v3-r64/README.md`](../dsh-searchreader-g1n-v3-r64/README.md)**（HF：[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)）。
 
-## Hugging Face 官方托管地址（含自动镜像回退）
+本目录保留早期针对 **RWKV-7 G1L 7.2B (`ctx34304`)** 微调的 NoRA 适配器历史元数据与手工合模参考。
+
+## 历史托管地址
 
 - **NoRA 适配器模型库**：[`chase-jay/rwkv7-g1l-dsh-searchreader-nora`](https://huggingface.co/chase-jay/rwkv7-g1l-dsh-searchreader-nora)
 - **直链下载**：`https://huggingface.co/chase-jay/rwkv7-g1l-dsh-searchreader-nora/resolve/main/dsh-searchreader-g1l-r32-adapter.pth`
 - **备用 GitHub Releases**：`https://github.com/w1c2j3/RWKV-SearchReader/releases/download/v0.2.0-dsh-nora/dsh-searchreader-g1l-r32-adapter.pth`
 - **适配器大小 / SHA256**：`151,126,688` 字节（`144.12 MiB`） / `212e08c4abd2ddea24f6281b2e1ad9af3e4dc04cdfd5045e285e8be943312934`
-- **官方基座模型**：[`BlinkDL/rwkv7-g1`](https://huggingface.co/BlinkDL/rwkv7-g1) 中的 `rwkv7-g1l-7.2b-20261031-ctx34304.pth`（SHA256：`ce81c2d568bc9fc8c9f7b8ddb47da070d88bf179827b311f221e1e6c5148af91`）
+- **对应基座模型**：[`BlinkDL/rwkv7-g1`](https://huggingface.co/BlinkDL/rwkv7-g1) 中的 `rwkv7-g1l-7.2b-20261031-ctx34304.pth`（SHA256：`ce81c2d568bc9fc8c9f7b8ddb47da070d88bf179827b311f221e1e6c5148af91`）
 
-## 一条命令自动下载并无损合并（无需 PyTorch / 无需重新训练）
+## 手工复现 G1L 历史权重合并
 
-在仓库根目录直接运行：
-
-```bash
-DEEPSEEK_API_KEY=sk-your-deepseek-key bash scripts/setup.sh
-```
-
-或单独运行 `scripts/merge_dsh_nora.py`（若本地尚无 `rwkv7-g1l-7.2b-20261031-ctx34304.pth`，会自动从 `BlinkDL/rwkv7-g1` / `hf-mirror.com` 断点续传下载；合并时优先调用 `rwkv_peft_weight_merge`，未安装时自动使用内置 `numpy` 流式 ZIP64 合并器完成 192 个线性层 BF16 无损合并，内存占用 `< 400 MiB`）：
+如需专门合并旧版 G1L `r32` 权重，请显式指定基座、适配器与输出路径（不要使用默认参数）：
 
 ```bash
-HF_ENDPOINT=https://hf-mirror.com .venv/bin/python scripts/merge_dsh_nora.py
-```
+rwkv_peft_weight_merge --method nora \
+  --model models/rwkv7-g1l-7.2b-20261031-ctx34304.pth \
+  --adapter adapters/dsh-searchreader-g1l-r32/dsh-searchreader-g1l-r32-adapter.pth \
+  --output models/rwkv7-g1l-7.2b-dsh-r32-merged.pth \
+  --threads 16
 
-合并完成后直接启动 `rwkv_lighting_cuda`（默认加载 `models/rwkv7-g1l-7.2b-dsh-r32-merged.pth`，`RWKV_DECODE_BATCH_SIZE=160`、`RWKV_CMIX_SPARSE=off`）：
-
-```bash
-bash deploy/launch_answer.sh
+RWKV_MODEL_PATH=models/rwkv7-g1l-7.2b-dsh-r32-merged.pth bash deploy/launch_answer.sh
 ```

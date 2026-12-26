@@ -168,3 +168,102 @@ def test_model_connection_is_retried_after_a_transient_tunnel_failure(monkeypatc
 
     assert answer == "answer"
     assert calls == 2
+
+
+def test_stream_answer_surfaces_http_400_body_and_uses_openai_stop_limit() -> None:
+    import pytest
+    from rwkv_search_reader.models import SearchReaderError
+
+    client = OpenAICompatibleClient(
+        base_url="http://openai-compat.test/v1",
+        api_key="secret",
+        model="rwkv7-g1n-7.2b-20261212-ctx65536",
+        timeout_seconds=10,
+    )
+    captured = {}
+
+    class ErrorStreamResp:
+        status_code = 400
+        headers = {"Content-Type": "application/json"}
+        text = '{"error":{"message":"max_tokens is too large for context window"}}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    def post(url, **kwargs):
+        captured["url"] = url
+        captured["json"] = kwargs["json"]
+        return ErrorStreamResp()
+
+    client.session.post = post
+
+    with pytest.raises(SearchReaderError) as exc_info:
+        list(
+            client.stream_answer(
+                user="Translate this sentence",
+                max_tokens=2048,
+                temperature=0.1,
+                stage="finalize",
+                protocol="completions",
+            )
+        )
+
+    assert "model HTTP 400" in str(exc_info.value)
+    assert "max_tokens is too large for context window" in str(exc_info.value)
+    assert captured["url"].endswith("/v1/completions")
+    assert len(captured["json"]["stop"]) <= 4
+
+
+def test_stream_answer_forwards_reasoning_deltas_on_lightning() -> None:
+    client = OpenAICompatibleClient(
+        base_url="http://lightning-think-stream.test/v1",
+        api_key="secret",
+        model="rwkv7-g1n-7.2b-20261212-ctx65536",
+        timeout_seconds=10,
+    )
+
+    class StreamResp:
+        status_code = 200
+        headers = {"Content-Type": "text/event-stream"}
+        text = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def iter_lines(self, **kwargs):
+            del kwargs
+            yield b'data: {"id":"req-1","choices":[{"delta":{"content":">\\nCheck intent"},"finish_reason":null,"index":0}]}'
+            yield b'data: {"id":"req-1","choices":[{"delta":{"content":"</think>\\nPlease check tomorrow\'s weather."},"finish_reason":null,"index":0}]}'
+            yield b'data: {"id":"req-1","choices":[{"delta":{},"finish_reason":"stop","index":0,"matched_stop":"<EOD>"}]}'
+            yield b"data: [DONE]"
+
+    captured = {}
+
+    def post(url, **kwargs):
+        captured["url"] = url
+        captured["json"] = kwargs["json"]
+        return StreamResp()
+
+    client.session.post = post
+    reasoning: list[str] = []
+    deltas = list(
+        client.stream_answer(
+            user="Translate",
+            max_tokens=4090,
+            temperature=0.3,
+            stage="direct",
+            protocol="lightning",
+            thinking=True,
+            on_reasoning_delta=reasoning.append,
+        )
+    )
+
+    assert "".join(deltas) == "Please check tomorrow's weather."
+    assert "Check intent" in "".join(reasoning)
+    assert captured["json"]["max_tokens"] == 4096

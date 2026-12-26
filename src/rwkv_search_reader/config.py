@@ -3,6 +3,7 @@ from __future__ import annotations
 import collections.abc
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -110,15 +111,6 @@ def _first_tavily_key() -> str:
 
 
 _load_local_env(PROJECT_ROOT / ".env.local")
-if not (_text("TAVILY_API_KEY") or _text("TAVILY_API_KEYS")):
-    # Reuse only the local Tavily credentials already kept by RWKV-ECRA.
-    for filename in (".env.local", ".env"):
-        _load_local_env(
-            PROJECT_ROOT.parent / "RWKV-ECRA" / filename,
-            allowed_keys={"TAVILY_API_KEY", "TAVILY_API_KEYS"},
-        )
-        if _text("TAVILY_API_KEY") or _text("TAVILY_API_KEYS"):
-            break
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,13 +293,27 @@ class Settings:
         }
 
 
-def _continuation_protocol(raw: str, *, allow_empty: bool = False) -> str:
+def _continuation_protocol(
+    raw: str, *, allow_empty: bool = False, allow_chat: bool = False
+) -> str:
     value = raw.casefold()
     if allow_empty and not value:
         return ""
+    if allow_chat and value == "chat":
+        return "chat"
     if value in {"lightning", "batch_completions", "batch"}:
         return "lightning"
     return "completions"
+
+
+def _default_context_window(model_name: str) -> int:
+    text = str(model_name or "").casefold()
+    match = re.search(r"ctx(\d{4,6})", text)
+    if match:
+        return max(4096, min(int(match.group(1)), 262144))
+    if "g1n" in text or "g1m" in text:
+        return 65536
+    return 34304
 
 
 def get_settings() -> Settings:
@@ -319,7 +325,7 @@ def get_settings() -> Settings:
         _text("SEARCH_READER_RWKV_FINAL_PROTOCOL"), allow_empty=True
     )
     router_protocol = _continuation_protocol(
-        _text("SEARCH_READER_ROUTER_PROTOCOL", "completions")
+        _text("SEARCH_READER_ROUTER_PROTOCOL", "completions"), allow_chat=True
     )
     execution_mode = _text("SEARCH_READER_EXECUTION_MODE", "pipeline").casefold()
     if execution_mode == "dsh":
@@ -330,6 +336,8 @@ def get_settings() -> Settings:
     if thinking_mode not in {"off", "auto", "on"}:
         thinking_mode = "auto"
     chunk_chars = _integer("SEARCH_READER_CHUNK_CHARS", 2600, 600, 12000)
+    rwkv_model = _text("SEARCH_READER_RWKV_MODEL")
+    default_context_window = _default_context_window(rwkv_model)
     deepseek_api_key = _first_deepseek_key()
     tavily_api_key = _first_tavily_key()
     return Settings(
@@ -381,10 +389,10 @@ def get_settings() -> Settings:
         ),
         rwkv_base_url=_text("SEARCH_READER_RWKV_BASE_URL", "http://127.0.0.1:18430/v1"),
         rwkv_api_key=_text("SEARCH_READER_RWKV_API_KEY", "local"),
-        rwkv_model=_text("SEARCH_READER_RWKV_MODEL"),
+        rwkv_model=rwkv_model,
         rwkv_protocol=protocol,
         rwkv_context_window=_integer(
-            "SEARCH_READER_RWKV_CONTEXT_WINDOW", 34304, 4096, 262144
+            "SEARCH_READER_RWKV_CONTEXT_WINDOW", default_context_window, 4096, 262144
         ),
         rwkv_sweet_spot_tokens=_integer(
             "SEARCH_READER_RWKV_SWEET_SPOT_TOKENS", 9600, 2000, 32768

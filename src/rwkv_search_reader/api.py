@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
 import queue
 import re
 import socket
@@ -56,13 +57,13 @@ class AgentDemoRequest(BaseModel):
 
 
 class ChatMessage(BaseModel):
-    role: str
-    content: str
+    role: str = Field(min_length=1, max_length=32)
+    content: str = Field(max_length=16000)
 
 
 class ChatCompletionRequest(BaseModel):
-    model: str | None = None
-    messages: list[ChatMessage]
+    model: str | None = Field(default=None, max_length=256)
+    messages: list[ChatMessage] = Field(min_length=1, max_length=100)
     stream: bool = False
 
 
@@ -118,6 +119,38 @@ _REQUEST_CONDITION = threading.Condition()
 _ACTIVE_REQUESTS = 0
 _RATE_GUARD = threading.Lock()
 _RATE_WINDOWS: dict[str, deque[float]] = defaultdict(deque)
+_RESERVED_CLIENT_IDS = frozenset({"client_api_anonymous"})
+_PROXY_HEADERS = ("cf-connecting-ip", "x-forwarded-for", "forwarded", "x-real-ip")
+_INTERNAL_ENDPOINT_RE = re.compile(
+    r"https?://(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|"
+    r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+    r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
+    r"192\.168\.\d{1,3}\.\d{1,3})(?::\d+)?(?:/[^\s'\"<>]*)?",
+    flags=re.IGNORECASE,
+)
+
+
+def _sanitize_error_message(message: object) -> str:
+    return _INTERNAL_ENDPOINT_RE.sub("<internal-endpoint>", str(message or ""))
+
+
+def _reject_reserved_client_id(client_id: str) -> str:
+    clean = str(client_id or "").strip()
+    if clean.casefold() in _RESERVED_CLIENT_IDS:
+        raise HTTPException(status_code=403, detail="invalid client_id")
+    return clean
+
+
+def _require_local_request(request: Request, detail: str) -> None:
+    if any(str(request.headers.get(h) or "").strip() for h in _PROXY_HEADERS):
+        raise HTTPException(status_code=403, detail=detail)
+    host = request.client.host if request.client else ""
+    try:
+        is_local = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        is_local = False
+    if not is_local:
+        raise HTTPException(status_code=403, detail=detail)
 
 
 def _new_pipeline() -> SearchReaderPipeline:
@@ -163,8 +196,23 @@ def _select_document_passages(
 
 
 def _request_identity(request: Request) -> str:
-    forwarded = str(request.headers.get("cf-connecting-ip") or "").strip()
-    return forwarded or (request.client.host if request.client else "unknown")
+    peer = request.client.host if request.client else "unknown"
+    trust_cf = os.environ.get("SEARCH_READER_TRUST_CLOUDFLARE_HEADER", "").strip().casefold() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if trust_cf:
+        try:
+            peer_ip = ipaddress.ip_address(peer)
+            trusted_peer = peer_ip.is_loopback or peer_ip.is_private
+        except ValueError:
+            trusted_peer = False
+        if trusted_peer:
+            forwarded = str(request.headers.get("cf-connecting-ip") or "").strip()
+            if forwarded:
+                return forwarded
+    return peer
 
 
 def _enforce_rate_limit(request: Request) -> None:
@@ -172,6 +220,14 @@ def _enforce_rate_limit(request: Request) -> None:
     identity = _request_identity(request)
     now = time.monotonic()
     with _RATE_GUARD:
+        if len(_RATE_WINDOWS) > 1024:
+            stale = [
+                key
+                for key, dq in _RATE_WINDOWS.items()
+                if not dq or now - dq[-1] >= 60
+            ]
+            for key in stale:
+                del _RATE_WINDOWS[key]
         window = _RATE_WINDOWS[identity]
         while window and now - window[0] >= 60:
             window.popleft()
@@ -200,6 +256,54 @@ def _release_request_slot() -> None:
         _REQUEST_CONDITION.notify()
 
 
+def _make_slot_releaser() -> Any:
+    lock = threading.Lock()
+    released = False
+
+    def release_once() -> None:
+        nonlocal released
+        with lock:
+            if released:
+                return
+            released = True
+        _release_request_slot()
+
+    return release_once
+
+
+async def _acquire_request_slot_async(limit: int, timeout: int) -> bool:
+    state = {"cancelled": False, "acquired": False}
+
+    def _acquire() -> bool:
+        global _ACTIVE_REQUESTS
+        deadline = time.monotonic() + timeout
+        with _REQUEST_CONDITION:
+            while _ACTIVE_REQUESTS >= limit:
+                if state["cancelled"]:
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                _REQUEST_CONDITION.wait(timeout=min(remaining, 0.2))
+            if state["cancelled"]:
+                return False
+            _ACTIVE_REQUESTS += 1
+            state["acquired"] = True
+            return True
+
+    try:
+        return await run_in_threadpool(_acquire)
+    except BaseException:
+        with _REQUEST_CONDITION:
+            state["cancelled"] = True
+            if state["acquired"]:
+                state["acquired"] = False
+                global _ACTIVE_REQUESTS
+                _ACTIVE_REQUESTS = max(0, _ACTIVE_REQUESTS - 1)
+                _REQUEST_CONDITION.notify()
+        raise
+
+
 def _endpoint_reachable(base_url: str, timeout: float = 0.6) -> bool:
     parsed = urlparse(str(base_url or ""))
     if not parsed.hostname:
@@ -219,26 +323,32 @@ async def _answer(
     conversation_id: str = "",
     client_id: str = "",
 ) -> dict[str, Any]:
+    clean_client = _reject_reserved_client_id(client_id)
     try:
-        if conversation_history is not None and not (conversation_id or client_id):
+        if not clean_client:
+            identity = conversation_id or session_id or ""
             result = await run_in_threadpool(
                 _new_pipeline().answer,
                 question,
                 None,
-                "",
-                conversation_history,
+                identity,
+                conversation_history or [],
             )
-            return result.to_dict()
+            payload = result.to_dict()
+            if identity:
+                payload["conversation_id"] = identity
+            return payload
 
         settings = get_settings()
         identity = conversation_id or session_id or new_conversation_id()
-        owner = client_id or "client_api_anonymous"
+        owner = clean_client
         store = _conversation_store()
-        store.ensure(
-            identity,
-            owner,
-            legacy_records=session_records(settings.trace_directory, identity, 200),
+        legacy = (
+            None
+            if getattr(store, "exists", lambda _id: False)(identity)
+            else session_records(settings.trace_directory, identity, 200)
         )
+        store.ensure(identity, owner, legacy_records=legacy)
         history = store.history(
             identity,
             owner,
@@ -263,7 +373,7 @@ async def _answer(
         status = 422 if exc.stage == "input" else 502
         raise HTTPException(
             status_code=status,
-            detail={"stage": exc.stage, "message": str(exc)},
+            detail={"stage": exc.stage, "message": _sanitize_error_message(exc)},
         ) from exc
     except (KeyError, PermissionError, ValueError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -279,6 +389,7 @@ def _answer_events(
 ) -> Iterator[str]:
     events: queue.Queue[dict[str, Any]] = queue.Queue()
     stream_closed = threading.Event()
+    release_once = _make_slot_releaser()
     del cancel_event
 
     def push(payload_obj: dict[str, Any]) -> None:
@@ -299,23 +410,32 @@ def _answer_events(
     def work() -> None:
         try:
             settings = get_settings()
-            identity = conversation_id or session_id or new_conversation_id()
-            owner = client_id or "client_api_anonymous"
-            store = _conversation_store()
-            store.ensure(
-                identity,
-                owner,
-                legacy_records=session_records(settings.trace_directory, identity, 200),
-            )
-            history = store.history(
-                identity,
-                owner,
-                settings.conversation_turns,
-                query=question,
-            )
-            document_passages = _select_document_passages(
-                store, identity, owner, question, history
-            )
+            clean_client = str(client_id or "").strip()
+            if clean_client.casefold() in _RESERVED_CLIENT_IDS:
+                raise PermissionError("invalid client_id")
+            if clean_client:
+                identity = conversation_id or session_id or new_conversation_id()
+                store = _conversation_store()
+                legacy = (
+                    None
+                    if getattr(store, "exists", lambda _id: False)(identity)
+                    else session_records(settings.trace_directory, identity, 200)
+                )
+                store.ensure(identity, clean_client, legacy_records=legacy)
+                history = store.history(
+                    identity,
+                    clean_client,
+                    settings.conversation_turns,
+                    query=question,
+                )
+                document_passages = _select_document_passages(
+                    store, identity, clean_client, question, history
+                )
+            else:
+                identity = conversation_id or session_id or ""
+                store = None
+                history = []
+                document_passages = []
             result = _new_pipeline().answer(
                 question,
                 on_progress=progress,
@@ -326,14 +446,19 @@ def _answer_events(
                 document_passages=document_passages,
             )
             payload = result.to_dict()
-            payload["conversation_id"] = identity
-            store.append_turn(identity, owner, question, payload)
+            if identity:
+                payload["conversation_id"] = identity
+            if store is not None and clean_client:
+                store.append_turn(identity, clean_client, question, payload)
             push({"type": "result", "result": payload})
         except SearchReaderError as exc:
             push(
                 {
                     "type": "error",
-                    "error": {"stage": exc.stage, "message": str(exc)},
+                    "error": {
+                        "stage": exc.stage,
+                        "message": _sanitize_error_message(exc),
+                    },
                 }
             )
         except Exception:  # noqa: BLE001 - preserve the stream response contract
@@ -344,9 +469,13 @@ def _answer_events(
                 }
             )
         finally:
-            _release_request_slot()
+            release_once()
 
-    threading.Thread(target=work, daemon=True).start()
+    try:
+        threading.Thread(target=work, daemon=True).start()
+    except BaseException:
+        release_once()
+        raise
     try:
         while True:
             try:
@@ -361,17 +490,19 @@ def _answer_events(
         stream_closed.set()
 
 
-async def _answer_events_async(
+def _start_answer_events_async(
     question: str,
     session_id: str = "",
     conversation_id: str = "",
     client_id: str = "",
-    cancel_event: threading.Event | None = None,
+    release_slot: Any = None,
 ) -> AsyncIterator[str]:
+    """Start the background answer worker eagerly so unconsumed streams cannot leak slots."""
+
     loop = asyncio.get_running_loop()
     events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     stream_closed = threading.Event()
-    del cancel_event
+    release_once = release_slot or _make_slot_releaser()
 
     def push(payload_obj: dict[str, Any]) -> None:
         if not stream_closed.is_set():
@@ -394,23 +525,32 @@ async def _answer_events_async(
     def work() -> None:
         try:
             settings = get_settings()
-            identity = conversation_id or session_id or new_conversation_id()
-            owner = client_id or "client_api_anonymous"
-            store = _conversation_store()
-            store.ensure(
-                identity,
-                owner,
-                legacy_records=session_records(settings.trace_directory, identity, 200),
-            )
-            history = store.history(
-                identity,
-                owner,
-                settings.conversation_turns,
-                query=question,
-            )
-            document_passages = _select_document_passages(
-                store, identity, owner, question, history
-            )
+            clean_client = str(client_id or "").strip()
+            if clean_client.casefold() in _RESERVED_CLIENT_IDS:
+                raise PermissionError("invalid client_id")
+            if clean_client:
+                identity = conversation_id or session_id or new_conversation_id()
+                store = _conversation_store()
+                legacy = (
+                    None
+                    if getattr(store, "exists", lambda _id: False)(identity)
+                    else session_records(settings.trace_directory, identity, 200)
+                )
+                store.ensure(identity, clean_client, legacy_records=legacy)
+                history = store.history(
+                    identity,
+                    clean_client,
+                    settings.conversation_turns,
+                    query=question,
+                )
+                document_passages = _select_document_passages(
+                    store, identity, clean_client, question, history
+                )
+            else:
+                identity = conversation_id or session_id or ""
+                store = None
+                history = []
+                document_passages = []
             result = _new_pipeline().answer(
                 question,
                 on_progress=progress,
@@ -421,14 +561,19 @@ async def _answer_events_async(
                 document_passages=document_passages,
             )
             payload = result.to_dict()
-            payload["conversation_id"] = identity
-            store.append_turn(identity, owner, question, payload)
+            if identity:
+                payload["conversation_id"] = identity
+            if store is not None and clean_client:
+                store.append_turn(identity, clean_client, question, payload)
             push({"type": "result", "result": payload})
         except SearchReaderError as exc:
             push(
                 {
                     "type": "error",
-                    "error": {"stage": exc.stage, "message": str(exc)},
+                    "error": {
+                        "stage": exc.stage,
+                        "message": _sanitize_error_message(exc),
+                    },
                 }
             )
         except Exception:  # noqa: BLE001 - preserve the stream response contract
@@ -439,23 +584,45 @@ async def _answer_events_async(
                 }
             )
         finally:
-            _release_request_slot()
+            release_once()
 
-    threading.Thread(target=work, daemon=True).start()
     try:
-        # 2 KB SSE comment preamble flushes Cloudflare / Nginx / browser stream buffers immediately
-        yield ": " + (" " * 2048) + "\n\n"
-        while True:
-            try:
-                event = await asyncio.wait_for(events.get(), timeout=1.0)
-            except TimeoutError:
-                yield ": keep-alive\n\n"
-                continue
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-            if event["type"] in {"result", "error"}:
-                break
-    finally:
-        stream_closed.set()
+        threading.Thread(target=work, daemon=True).start()
+    except BaseException:
+        release_once()
+        raise
+
+    async def iterate() -> AsyncIterator[str]:
+        try:
+            # 2 KB SSE comment preamble flushes Cloudflare / Nginx / browser stream buffers immediately
+            yield ": " + (" " * 2048) + "\n\n"
+            while True:
+                try:
+                    event = await asyncio.wait_for(events.get(), timeout=1.0)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                if event["type"] in {"result", "error"}:
+                    break
+        finally:
+            stream_closed.set()
+
+    return iterate()
+
+
+async def _answer_events_async(
+    question: str,
+    session_id: str = "",
+    conversation_id: str = "",
+    client_id: str = "",
+    cancel_event: threading.Event | None = None,
+) -> AsyncIterator[str]:
+    del cancel_event
+    async for chunk in _start_answer_events_async(
+        question, session_id, conversation_id, client_id
+    ):
+        yield chunk
 
 
 @app.get("/", include_in_schema=False)
@@ -474,14 +641,19 @@ async def agents_stream(body: AgentDemoRequest, request: Request) -> StreamingRe
     settings = get_settings()
     if not body.task.strip():
         raise HTTPException(status_code=422, detail="请输入任务")
-    acquired = await run_in_threadpool(
-        _acquire_request_slot, settings.api_max_concurrent_requests,
+    acquired = await _acquire_request_slot_async(
+        settings.api_max_concurrent_requests,
         settings.api_queue_timeout_seconds,
     )
     if not acquired:
         raise HTTPException(status_code=503, detail="当前请求较多，请稍后再试")
+    release_once = _make_slot_releaser()
     stopped = threading.Event()
-    iterator = agent_events(body.task.strip(), settings, stopped, _release_request_slot)
+    try:
+        iterator = agent_events(body.task.strip(), settings, stopped, release_once)
+    except BaseException:
+        release_once()
+        raise
 
     async def stream():
         sentinel = object()
@@ -529,9 +701,11 @@ def readiness() -> dict[str, Any]:
 @app.post("/v1/answer")
 async def answer(payload: AnswerRequest, request: Request) -> dict[str, Any]:
     _enforce_rate_limit(request)
+    if not payload.question.strip():
+        raise HTTPException(status_code=422, detail="请输入问题")
+    _reject_reserved_client_id(payload.client_id)
     settings = get_settings()
-    acquired = await run_in_threadpool(
-        _acquire_request_slot,
+    acquired = await _acquire_request_slot_async(
         settings.api_max_concurrent_requests,
         settings.api_queue_timeout_seconds,
     )
@@ -551,22 +725,30 @@ async def answer(payload: AnswerRequest, request: Request) -> dict[str, Any]:
 @app.post("/v1/answer/stream")
 async def answer_stream(payload: AnswerRequest, request: Request) -> StreamingResponse:
     _enforce_rate_limit(request)
+    if not payload.question.strip():
+        raise HTTPException(status_code=422, detail="请输入问题")
+    _reject_reserved_client_id(payload.client_id)
     settings = get_settings()
-    acquired = await run_in_threadpool(
-        _acquire_request_slot,
+    acquired = await _acquire_request_slot_async(
         settings.api_max_concurrent_requests,
         settings.api_queue_timeout_seconds,
     )
     if not acquired:
         raise HTTPException(status_code=503, detail="当前请求较多，请稍后再试")
-    return StreamingResponse(
-        _answer_events_async(
+    release_once = _make_slot_releaser()
+    try:
+        stream_iter = _start_answer_events_async(
             payload.question,
             payload.session_id,
             payload.conversation_id,
             payload.client_id,
-            threading.Event(),
-        ),
+            release_slot=release_once,
+        )
+    except BaseException:
+        release_once()
+        raise
+    return StreamingResponse(
+        stream_iter,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -581,29 +763,16 @@ def history(
     request: Request,
     limit: int = Query(default=40, ge=1, le=200),
 ) -> dict[str, Any]:
-    host = request.client.host if request.client else ""
-    try:
-        is_local = ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        is_local = host.casefold() == "localhost"
-    if not is_local:
-        raise HTTPException(status_code=403, detail="history is available locally only")
+    _require_local_request(request, "history is available locally only")
     settings = get_settings()
     return {
         "records": recent_traces(settings.trace_directory, limit),
-        "storage": str(settings.trace_directory),
     }
 
 
 @app.post("/v1/session/history")
 def session_history(payload: SessionHistoryRequest, request: Request) -> dict[str, Any]:
-    host = request.client.host if request.client else ""
-    try:
-        is_local = ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        is_local = host.casefold() == "localhost"
-    if not is_local:
-        raise HTTPException(status_code=403, detail="session history is local only")
+    _require_local_request(request, "session history is local only")
     settings = get_settings()
     return {
         "session_id": payload.session_id,
@@ -615,14 +784,19 @@ def session_history(payload: SessionHistoryRequest, request: Request) -> dict[st
 
 @app.post("/v1/conversations/create")
 def create_conversation(request: ConversationAccessRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
     settings = get_settings()
+    store = _conversation_store()
     try:
-        return _conversation_store().ensure(
+        legacy = (
+            None
+            if getattr(store, "exists", lambda _id: False)(request.conversation_id)
+            else session_records(settings.trace_directory, request.conversation_id, 200)
+        )
+        return store.ensure(
             request.conversation_id,
             request.client_id,
-            legacy_records=session_records(
-                settings.trace_directory, request.conversation_id, 200
-            ),
+            legacy_records=legacy,
         )
     except (PermissionError, ValueError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -630,6 +804,7 @@ def create_conversation(request: ConversationAccessRequest) -> dict[str, Any]:
 
 @app.post("/v1/conversations/list")
 def list_conversations(request: ConversationListRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
     try:
         conversations = _conversation_store().list(request.client_id, request.limit)
     except ValueError as exc:
@@ -639,6 +814,7 @@ def list_conversations(request: ConversationListRequest) -> dict[str, Any]:
 
 @app.post("/v1/conversations/get")
 def get_conversation(request: ConversationAccessRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
     try:
         return _conversation_store().get(request.conversation_id, request.client_id)
     except (KeyError, ValueError) as exc:
@@ -646,19 +822,23 @@ def get_conversation(request: ConversationAccessRequest) -> dict[str, Any]:
 
 
 @app.post("/v1/documents/upload")
-def upload_document(request: DocumentUploadRequest) -> dict[str, Any]:
+def upload_document(
+    body: DocumentUploadRequest, http_request: Request
+) -> dict[str, Any]:
+    _enforce_rate_limit(http_request)
+    _reject_reserved_client_id(body.client_id)
     settings = get_settings()
     store = _conversation_store()
     try:
-        store.ensure(request.conversation_id, request.client_id)
+        store.ensure(body.conversation_id, body.client_id)
         return store.add_document(
-            request.conversation_id,
-            request.client_id,
-            request.filename,
-            request.content,
+            body.conversation_id,
+            body.client_id,
+            body.filename,
+            body.content,
             max_bytes=settings.document_max_bytes,
             chunk_chars=settings.document_chunk_chars,
-            content_base64=request.content_base64,
+            content_base64=body.content_base64,
             max_pdf_bytes=settings.document_pdf_max_bytes,
             max_pdf_pages=settings.document_pdf_max_pages,
         )
@@ -724,6 +904,13 @@ def _document_upload_events(request: DocumentUploadRequest) -> Iterator[str]:
                     "error": {"message": str(exc) or "文档上传失败"},
                 }
             )
+        except Exception:  # noqa: BLE001 - ensure NDJSON stream always terminates with an error event
+            events.put(
+                {
+                    "type": "error",
+                    "error": {"message": "文档上传失败"},
+                }
+            )
         finally:
             finished.set()
 
@@ -752,9 +939,13 @@ def _document_upload_events(request: DocumentUploadRequest) -> Iterator[str]:
 
 
 @app.post("/v1/documents/upload/stream")
-def upload_document_stream(request: DocumentUploadRequest) -> StreamingResponse:
+def upload_document_stream(
+    body: DocumentUploadRequest, http_request: Request
+) -> StreamingResponse:
+    _enforce_rate_limit(http_request)
+    _reject_reserved_client_id(body.client_id)
     return StreamingResponse(
-        _document_upload_events(request),
+        _document_upload_events(body),
         media_type="application/x-ndjson",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -766,6 +957,7 @@ def upload_document_stream(request: DocumentUploadRequest) -> StreamingResponse:
 
 @app.post("/v1/documents/list")
 def list_documents(request: ConversationAccessRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
     try:
         documents = _conversation_store().list_documents(
             request.conversation_id, request.client_id
@@ -813,8 +1005,7 @@ async def chat_completions(
                 }
             )
     settings = get_settings()
-    acquired = await run_in_threadpool(
-        _acquire_request_slot,
+    acquired = await _acquire_request_slot_async(
         settings.api_max_concurrent_requests,
         settings.api_queue_timeout_seconds,
     )

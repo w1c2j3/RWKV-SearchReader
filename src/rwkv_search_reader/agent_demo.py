@@ -37,7 +37,10 @@ def agent_events(
                  message="问答执行失败，请查看检索或模型服务状态。")
         finally:
             if pipeline is not None:
-                pipeline.provider.session.close()
+                try:
+                    pipeline.provider.session.close()
+                except Exception:  # noqa: BLE001
+                    pass
             emit("end")
             if on_finished is not None:
                 on_finished()

@@ -11,15 +11,15 @@ import sys
 import time
 from types import SimpleNamespace
 
-GPU = "GPU-a9570da2-547a-c2b3-0cab-7bbdc1a8a8b0"
+GPU = os.environ.get("CUDA_VISIBLE_DEVICES", "0")
 ROOT = Path(__file__).resolve().parents[1]
-PEFT = Path("/home/chase/chase/RWKV-PEFT")
+PEFT = Path(os.environ.get("RWKV_PEFT_DIR", str(ROOT.parent / "RWKV-PEFT")))
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", default="data/search_router_v1")
-    parser.add_argument("--checkpoint", default="/mnt/nas-model/g1j/rwkv7-g1j-1.5b-20260831-ctx16384.pth")
+    parser.add_argument("--checkpoint", default=os.environ.get("RWKV_ROUTER_CHECKPOINT", "models/rwkv7-g1j-1.5b-20260831-ctx16384.pth"))
     parser.add_argument("--init-state")
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--lr", type=float, default=0.001)

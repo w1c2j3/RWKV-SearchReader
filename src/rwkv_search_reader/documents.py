@@ -48,12 +48,17 @@ class PreparedDocument:
     source_mime: str
 
 
+class PdfBackendUnavailableError(RuntimeError):
+    """Raised only when no PDF parser backend is installed."""
+
+
 _PDF_CONVERSION_LOCK = threading.Lock()
 
 
 def _clean_filename(filename: str) -> str:
-    clean_name = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
-    if not clean_name or len(clean_name) > 180:
+    raw = str(filename or "").replace("\r", " ").replace("\n", " ").replace("\x00", "")
+    clean_name = raw.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not clean_name or len(clean_name) > 180 or clean_name.startswith("."):
         raise ValueError("invalid document filename")
     return clean_name
 
@@ -132,7 +137,7 @@ def _convert_pdf_with_pymupdf(
             for idx, page in enumerate(doc, 1):
                 txt = (page.get_text("text") or "").strip()
                 if txt:
-                    parts.append(f"## 第 {idx} 页\n\n{txt}")
+                    parts.append(f"# 第 {idx} 页\n\n{txt}")
             return "\n\n".join(parts)
         finally:
             doc.close()
@@ -141,22 +146,45 @@ def _convert_pdf_with_pymupdf(
 
     try:
         import pypdfium2 as pdfium  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise PdfBackendUnavailableError(
+            "PDF 解析组件未安装，请执行 `uv sync` 安装 pymupdf4llm / pypdfium2"
+        ) from exc
 
+    document = None
+    try:
         document = pdfium.PdfDocument(BytesIO(content))
         page_count = len(document)
         if page_count > max_pages:
             raise ValueError(f"PDF exceeds {max_pages} pages ({page_count} pages)")
         parts = []
+        extracted_bytes = 0
+        # Cap total extracted text to guard against PDF FlateDecode decompression bombs.
+        hard_text_cap = max(1_000_000, int(max_pages) * 200_000)
         for idx in range(page_count):
             page = document[idx]
             txt = (page.get_textpage().get_text_range() or "").strip()
             if txt:
-                parts.append(f"## 第 {idx + 1} 页\n\n{txt}")
+                extracted_bytes += len(txt.encode("utf-8"))
+                if extracted_bytes > hard_text_cap:
+                    raise ValueError(
+                        f"converted PDF text exceeds safe extraction limit ({hard_text_cap} bytes)"
+                    )
+                parts.append(f"# 第 {idx + 1} 页\n\n{txt}")
         return "\n\n".join(parts)
-    except ImportError as exc:
-        raise RuntimeError(
-            "PDF 解析组件未安装，请执行 `uv sync` 安装 pymupdf4llm / pypdfium2"
-        ) from exc
+    except ValueError:
+        raise
+    except Exception as exc:
+        msg = str(exc)
+        if "password" in msg.casefold() or "encrypted" in msg.casefold():
+            raise ValueError("该 PDF 已加密受密码保护，请先解除密码后再上传") from exc
+        raise ValueError(f"PDF could not be parsed: {exc}") from exc
+    finally:
+        if document is not None:
+            try:
+                document.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _convert_pdf_bytes(
@@ -222,11 +250,15 @@ def _pdf_needs_ocr(content: bytes) -> bool:
 
     try:
         import pypdfium2 as pdfium
+    except ImportError:
+        return True
 
+    document = None
+    try:
         document = pdfium.PdfDocument(BytesIO(content))
         page_count = len(document)
         if not page_count:
-            return True
+            raise ValueError("PDF has no pages")
         sample_count = min(8, page_count)
         indexes = sorted(
             {
@@ -241,11 +273,23 @@ def _pdf_needs_ocr(content: bytes) -> bool:
             text_page = page.get_textpage()
             text = re.sub(r"\s+", "", text_page.get_text_range() or "")
             visible_chars += len(text)
-            if len(text) >= 80:
+            if len(text) >= (20 if page_count == 1 else 80):
                 readable_pages += 1
-        return visible_chars < 300 or readable_pages < max(1, len(indexes) // 2)
-    except Exception:  # noqa: BLE001  # pragma: no cover - safe OCR fallback
-        return True
+        min_chars = 20 if page_count == 1 else 300
+        return visible_chars < min_chars or readable_pages < max(1, len(indexes) // 2)
+    except ValueError:
+        raise
+    except Exception as exc:
+        msg = str(exc)
+        if "password" in msg.casefold() or "encrypted" in msg.casefold():
+            raise ValueError("该 PDF 已加密受密码保护，请先解除密码后再上传") from exc
+        raise ValueError(f"PDF could not be parsed: {exc}") from exc
+    finally:
+        if document is not None:
+            try:
+                document.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def prepare_document(
@@ -273,6 +317,9 @@ def prepare_document(
         raise ValueError("only Markdown and PDF documents are supported")
     if not content_base64:
         raise ValueError("PDF content is missing")
+    max_b64_chars = ((max_pdf_bytes + 2) // 3) * 4 + 1024
+    if len(content_base64) > max_b64_chars:
+        raise ValueError(f"PDF exceeds {max_pdf_bytes} bytes")
     try:
         raw = base64.b64decode(content_base64, validate=True)
     except (binascii.Error, ValueError) as exc:
@@ -293,7 +340,9 @@ def prepare_document(
             max_bytes=max_pdf_bytes,
             progress=progress,
         )
-    except RuntimeError:
+    except PdfBackendUnavailableError:
+        raise
+    except ValueError:
         raise
     except Exception as exc:
         raise ValueError(f"PDF could not be parsed: {exc}") from exc
@@ -363,15 +412,34 @@ def split_markdown(content: str, target_chars: int = 2400) -> list[tuple[str, st
         if body:
             sections.append((section_heading, body))
 
+    in_fence = False
+    fence_marker = ""
     for line in str(content or "").splitlines():
-        match = _HEADING_RE.match(line.strip())
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+                fence_marker = ""
+            section_lines.append(line)
+            continue
+        if in_fence:
+            section_lines.append(line)
+            continue
+        match = _HEADING_RE.match(stripped)
         if not match:
             section_lines.append(line)
             continue
         flush()
         level = len(match.group(1))
         title = match.group(2).strip()
-        heading_path[level - 1 :] = [title]
+        if level - 1 > len(heading_path):
+            heading_path.append(title)
+        else:
+            heading_path[level - 1 :] = [title]
         section_heading = " / ".join(heading_path)
         section_lines = []
     flush()

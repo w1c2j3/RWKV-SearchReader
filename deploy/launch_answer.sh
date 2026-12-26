@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Launch RWKV-7 G1L pure-continuation inference via rwkv_lighting_cuda.
-# Automatically uses ./models/rwkv7-g1l-7.2b-dsh-r32-merged.pth prepared by `bash scripts/setup.sh`,
+# Launch RWKV-7 G1N 7.2B pure-continuation inference via rwkv_lighting_cuda.
+# Automatically uses ./models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth prepared by `bash scripts/setup.sh`,
 # and automatically fans out across multiple local GPUs (ports 18430..18430+N-1) unless RWKV_PORT
 # or CUDA_VISIBLE_DEVICES is explicitly pinned.
 
@@ -10,10 +10,14 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ -n "${RWKV_MODEL_PATH:-}" ]]; then
   MODEL_PATH="${RWKV_MODEL_PATH}"
+elif [[ -f "${REPO_ROOT}/models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth" ]]; then
+  MODEL_PATH="${REPO_ROOT}/models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth"
+elif [[ -f "${REPO_ROOT}/models/rwkv7-g1n-7.2b-20261212-ctx65536.pth" ]]; then
+  MODEL_PATH="${REPO_ROOT}/models/rwkv7-g1n-7.2b-20261212-ctx65536.pth"
 elif [[ -f "${REPO_ROOT}/models/rwkv7-g1l-7.2b-dsh-r32-merged.pth" ]]; then
   MODEL_PATH="${REPO_ROOT}/models/rwkv7-g1l-7.2b-dsh-r32-merged.pth"
 else
-  MODEL_PATH="/dev/shm/rwkv7-g1l-7.2b-dsh-r32-merged.pth"
+  MODEL_PATH="${REPO_ROOT}/models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth"
 fi
 
 LIGHTNING_BIN="${RWKV_LIGHTNING_BIN:-}"
@@ -24,8 +28,6 @@ if [[ -z "${LIGHTNING_BIN}" ]]; then
     LIGHTNING_BIN="${REPO_ROOT}/lightning/bundle/rwkv_lighting_cuda"
   elif command -v rwkv_lighting_cuda >/dev/null 2>&1; then
     LIGHTNING_BIN="$(command -v rwkv_lighting_cuda)"
-  elif [[ -x "/home/rwkv/g1l-harbor-eval/lightning-d54c536/rwkv_lighting_cuda" ]]; then
-    LIGHTNING_BIN="/home/rwkv/g1l-harbor-eval/lightning-d54c536/rwkv_lighting_cuda"
   fi
 fi
 

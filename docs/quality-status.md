@@ -37,9 +37,9 @@
 
 ## 4. DSH 原生协议闭合与专属 NoRA 训练部署（2026-11-19）
 
-已完成从底层协议到 `100.64.0.4` 4× RTX 4090 全量 NoRA 训练与在线挂载的完整闭环：
+已完成从底层协议到 4× RTX 4090 全量 NoRA 训练与在线挂载的完整闭环：
 - **DSH 原生续写协议（`src/rwkv_search_reader/dsh_agent.py`）**：零格式转换损耗地逐字节对齐 `dsh-rwkv-plugin`（`dsh-rwkv-wire-think-v2.0`）与 `deepseek-harness` `tool-web`，原生支持多查询并发交错合并 `web_search({"queries":[...]})`、`web_fetch({"url":"..."})`、`no_tool` 直答退出、OpenThink 断句恢复与 9.6K Epoch 状态账本折叠（`SEARCH_READER_EXECUTION_MODE=dsh_agent`）。
-- **纯原生 DSH NoRA 训练（`scripts/build_dsh_nora_dataset.py` → `dsh-searchreader-g1l-r32`）**：摒弃跨框架静态转换器，直接汇总去重 `mix-20261114`、`overnight-20261106` 与 `r3-20261108` 中 **5,054 行（约 1,253 万 token / 378 万监督 token）** 真实通过品控的 DSH 联网检索、网页抓取、无工具直答、9.6K 交接摘要与双语日常对话轨迹（严格剔除评测集 `searchchat40` 与 `search_router_v6r2/test`），使用优化版 `rwkv-lightning-training-pr`（`rwkv_nora_tune_dp`，`rank=32, alpha=32, targets=all, gemm_mode=auto`）在 `100.64.0.4` 4× RTX 4090 上完成训练并挂载至 `18430..18433` 四实例（`RWKV_ADAPTER_STAGING_MIB=512`）。
+- **纯原生 DSH NoRA 训练（`scripts/build_dsh_nora_dataset.py` → `dsh-searchreader-g1l-r32`）**：摒弃跨框架静态转换器，直接汇总去重 `mix-20261114`、`overnight-20261106` 与 `r3-20261108` 中 **5,054 行（约 1,253 万 token / 378 万监督 token）** 真实通过品控的 DSH 联网检索、网页抓取、无工具直答、9.6K 交接摘要与双语日常对话轨迹（严格剔除评测集 `searchchat40` 与 `search_router_v6r2/test`），使用优化版 `rwkv-lightning-training-pr`（`rwkv_nora_tune_dp`，`rank=32, alpha=32, targets=all, gemm_mode=auto`）在 4× RTX 4090 上完成训练并挂载至 `18430..18433` 四实例（`RWKV_ADAPTER_STAGING_MIB=512`）。
 - **端到端实测跃升**：
   - 无需联网的知识/数学直答题：**5.16s** 零工具调用直出（`Queries: []`）。
   - 单实体权威版本日期核实（如 Python 3.13.0 正式发布日期）：从原管线的 34–49s（31–42 次调用）大幅降至 **10.99s**（2 步完成多查询并发检索 + 官方邮件列表/PEP 链接引用）。

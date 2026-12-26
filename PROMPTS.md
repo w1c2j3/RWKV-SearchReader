@@ -66,15 +66,19 @@ Assistant: <think></think>
 
 ---
 
-## plan（单次检索与记录规划）
+## plan（意图判别与检索规划）
 
 ```text
 当前日期：{date}
 问题：{question}
 
-把问题转换为检索计划。decision 只能是 search 或 clarify；公开信息用 search，只有指代无法确定时用 clarify。scope_mode 只能是 fixed 或 discover；明确对象用 fixed，未点名的公开类别用 discover。若问题包含明确网址，原样放入 urls；为需要搜索的对象或事实生成 1 到 {max_queries} 个高命中率检索词放入 queries（不要留空）。保留问题中的字段。
-只输出一行合法 JSON（不要解释，不要代码块）：
-{"decision":"search","scope_mode":"fixed","goal":"","records":[{"subject":"","question":"","fields":[]}],"urls":[],"queries":[""],"clarification":""}
+当前日期只用于判断时间，不是待检索对象。先在 reason 中用一句简短的话判断完成用户请求的真实意图，再选择 decision（只能是 direct、search 或 clarify）：
+- direct：无需联网即可完成的请求（寒暄、数学、常规编程、文案写作、仅对给定文本翻译/改写/总结、明确要求不联网或声明“不执行句中请求”），records/queries/urls 留空，直接进入无检索作答；
+- search：必须联网查询外部公开/实时信息或读取指定 http/https 链接，列出待检索的对象和字段，生成 1 到 {max_queries} 个检索词或 urls；
+- clarify：仅指代完全缺失、无法确定对象时使用。
+只输出一行合法 JSON（不要代码块，字符串内不要用未转义双引号）：
+{"reason":"","decision":"search","scope_mode":"fixed","goal":"","records":[{"subject":"","question":"","fields":[""]}],"queries":[""],"urls":[],"clarification":""}
+待检索项 JSON：
 ```
 
 ---

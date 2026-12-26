@@ -123,6 +123,28 @@ def _message_text(content: Any) -> str:
     raise ValueError("RWKV continuation accepts text messages only.")
 
 
+_PI_UNTRUSTED_TAG_RE = re.compile(
+    r"</?(?:tool_call|tool_calls|tool_response|think)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_pi_untrusted_text(text: str) -> str:
+    """Neutralize RWKV control tokens and wire delimiters inside untrusted user/tool content."""
+
+    if not text:
+        return ""
+    out = text.replace("<EOD>", "[EOD]").replace("✿", "*").replace("<｜DSML｜", "[DSML]")
+    out = _PI_UNTRUSTED_TAG_RE.sub(lambda m: m.group(0).replace("<", "[").replace(">", "]"), out)
+    cleaned_lines: list[str] = []
+    for line in out.splitlines():
+        if line.lstrip().startswith(("System:", "User:", "Assistant:")):
+            cleaned_lines.append("[external] " + line)
+        else:
+            cleaned_lines.append(line)
+    return "\n".join(cleaned_lines)
+
+
 def render_pi_prompt(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
@@ -159,20 +181,30 @@ def render_pi_prompt(
         if role == "system":
             continue
         if role == "user":
-            output += f"User: {_message_text(m.get('content')).strip()}\n\n"
+            output += f"User: {_sanitize_pi_untrusted_text(_message_text(m.get('content')).strip())}\n\n"
         elif role == "tool":
-            output += f"User: <tool_response>\n{_message_text(m.get('content'))}\n</tool_response>\n\n"
+            output += (
+                f"User: <tool_response>\n"
+                f"{_sanitize_pi_untrusted_text(_message_text(m.get('content')))}\n"
+                f"</tool_response>\n\n"
+            )
         elif role == "assistant":
-            reasoning = _message_text(m.get("reasoning_content") or m.get("reasoning"))
-            if re.search(r"</?think>", reasoning):
-                raise ValueError("Ambiguous reasoning delimiters.")
+            reasoning = _sanitize_pi_untrusted_text(
+                _message_text(m.get("reasoning_content") or m.get("reasoning"))
+            )
             parts = [p for p in [_message_text(m.get("content")).strip()] if p]
             for call in m.get("tool_calls") or []:
                 fn = call.get("function") if isinstance(call.get("function"), dict) else call
                 raw_args = fn.get("arguments")
-                args = strict_json_loads(raw_args) if isinstance(raw_args, str) else raw_args
+                if isinstance(raw_args, str):
+                    try:
+                        args: Any = strict_json_loads(raw_args)
+                    except (json.JSONDecodeError, ValueError):
+                        args = {"raw": raw_args}
+                else:
+                    args = raw_args
                 envelope_json = json.dumps(
-                    {"name": fn["name"], "arguments": args},
+                    {"name": fn.get("name", "unknown"), "arguments": args},
                     ensure_ascii=False,
                     separators=(",", ":"),
                 )
@@ -295,7 +327,17 @@ def parse_pi_xml_calls(
             raise ValueError("Missing XML closing tag.")
         batch = value if opening == "<tool_calls>" else [value]
         if not isinstance(batch, list) or not batch or len(calls) + len(batch) > MAX_CALLS_PER_TURN:
-            raise ValueError("Expected 1-16 tool calls.")
+            if not recover:
+                raise ValueError("Expected 1-16 tool calls.")
+            calls.append(
+                {
+                    "id": f"call_{uuid.uuid4().hex}",
+                    "type": "function",
+                    "function": {"name": "__malformed__", "arguments": "{}"},
+                    "error": "Expected 1-16 tool calls.",
+                }
+            )
+            continue
         for item in batch:
             if isinstance(item, dict) and isinstance(item.get("function"), dict):
                 item = item["function"]
@@ -324,7 +366,25 @@ def parse_pi_xml_calls(
             name = str(item["name"])
             raw_args = item["arguments"]
             if isinstance(raw_args, str):
-                raw_args = strict_json_loads(raw_args)
+                try:
+                    raw_args = strict_json_loads(raw_args)
+                except (json.JSONDecodeError, ValueError) as exc:
+                    if not recover:
+                        raise
+                    calls.append(
+                        {
+                            "id": f"call_{uuid.uuid4().hex}",
+                            "type": "function",
+                            "function": {"name": "__invalid_json__", "arguments": raw_args},
+                            "error": f"Invalid JSON in tool arguments: {exc}",
+                        }
+                    )
+                    continue
+            if recover and name == "web_search" and isinstance(raw_args, dict):
+                if "query" not in raw_args and isinstance(raw_args.get("queries"), list):
+                    q_items = [str(x).strip() for x in raw_args["queries"] if str(x).strip()]
+                    if q_items:
+                        raw_args = {"query": q_items[0]}
             if name not in allowed:
                 if not recover:
                     raise ValueError(f"Tool {name} is not allowed.")
@@ -610,7 +670,11 @@ class PiWebAgent:
 
         def exec_tool(call: dict[str, Any]) -> tuple[str, bool]:
             if call.get("error"):
-                return f"Error: {call['error']}", True
+                fn_err = call.get("function") if isinstance(call.get("function"), dict) else {}
+                err_name = str(fn_err.get("name") or "__error__")
+                err_msg = f"Error: {call['error']}"
+                guard.record(err_name, {}, err_msg, is_error=True)
+                return err_msg, True
             fn = call["function"]
             name = fn["name"]
             args = strict_json_loads(fn["arguments"])
@@ -657,8 +721,21 @@ class PiWebAgent:
                     msg = "Error: invalid http/https URL."
                     guard.record(name, args, msg, is_error=True)
                     return msg, True
+                try:
+                    from .retrieval import assert_public_http_url
+
+                    assert_public_http_url(url)
+                except (SearchReaderError, ValueError) as exc:
+                    msg = f"Error: blocked URL ({exc})"
+                    guard.record(name, args, msg, is_error=True)
+                    return msg, True
                 emit("reading", {"url": url, "message": f"正在读取网页：{urlsplit(url).hostname or url}"})
-                fetched = self.provider.fetch_url(url)
+                try:
+                    fetched = self.provider.fetch_url(url)
+                except SearchReaderError as exc:
+                    msg = f"Error: unable to fetch URL ({exc})"
+                    guard.record(name, args, msg, is_error=True)
+                    return msg, True
                 if not fetched or not fetched[1].strip():
                     msg = f"Error: unable to fetch readable content from {url}"
                     guard.record(name, args, msg, is_error=True)

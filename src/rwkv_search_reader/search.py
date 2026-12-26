@@ -41,6 +41,23 @@ _AMBIGUOUS_CODE_SUFFIXES = {
     "rb",
     "ts",
     "tsx",
+    "md",
+    "rs",
+    "go",
+    "sh",
+    "js",
+    "jsx",
+    "json",
+    "yaml",
+    "yml",
+    "toml",
+    "txt",
+    "pdf",
+    "sql",
+    "xml",
+    "csv",
+    "cpp",
+    "hpp",
 }
 
 
@@ -183,21 +200,28 @@ class DeepSeekSearchProvider(SearchProvider):
         if not api_key:
             raise SearchReaderError(stage, "DEEPSEEK_API_KEY is not configured")
         req_timeout = (
-            (4, 8)
+            (4, min(20, max(8, self.settings.request_timeout_seconds)))
             if stage == "fetch"
-            else (5, min(12, self.settings.request_timeout_seconds))
+            else (5, min(20, max(12, self.settings.request_timeout_seconds)))
         )
-        try:
-            response = self._thread_session().post(
-                f"{self._endpoint}/{path.lstrip('/')}",
-                headers=self._headers(api_key),
-                json=payload,
-                timeout=req_timeout,
-            )
-        except requests.RequestException as exc:
-            raise SearchReaderError(
-                stage, f"DeepSeek {stage} request failed: {type(exc).__name__}"
-            ) from exc
+        response = None
+        for attempt in range(2):
+            try:
+                response = self._thread_session().post(
+                    f"{self._endpoint}/{path.lstrip('/')}",
+                    headers=self._headers(api_key),
+                    json=payload,
+                    timeout=req_timeout,
+                )
+            except requests.RequestException as exc:
+                if attempt == 0:
+                    continue
+                raise SearchReaderError(
+                    stage, f"DeepSeek {stage} request failed: {type(exc).__name__}"
+                ) from exc
+            if response.status_code not in {429, 502, 503, 504} or attempt == 1:
+                break
+        assert response is not None
         return _json_object(response, stage)
 
     def search(
@@ -233,11 +257,13 @@ class DeepSeekSearchProvider(SearchProvider):
             request["ori_question"] = bounded_question
 
         payload = self._post("v1/tools/search", request, stage="search")
-        items = payload.get("results") or []
+        raw_items = payload.get("results")
+        items = raw_items if isinstance(raw_items, list) else []
         if not items and added_site_filter:
             request["query"] = clean_query
             payload = self._post("v1/tools/search", request, stage="search")
-            items = payload.get("results") or []
+            raw_items = payload.get("results")
+            items = raw_items if isinstance(raw_items, list) else []
 
         hits: list[SearchHit] = []
         limit = self.settings.max_evidence_chars
@@ -256,8 +282,8 @@ class DeepSeekSearchProvider(SearchProvider):
                     and len(raw_content) > limit
                     and summary[:120] not in raw_content[:limit]
                 ):
-                    prefix = f"【检索要点】{summary}\n\n"
-                    material = prefix + raw_content[: max(0, limit - len(prefix))]
+                    prefix = f"【检索要点】{summary[: max(120, limit // 3)]}\n\n"
+                    material = (prefix + raw_content[: max(0, limit - len(prefix))])[:limit]
                 else:
                     material = raw_content[:limit]
             else:
@@ -267,6 +293,13 @@ class DeepSeekSearchProvider(SearchProvider):
                 authority = int(authority_raw) if authority_raw is not None else 0
             except (TypeError, ValueError):
                 authority = 0
+            raw_score = item.get("rerank_score")
+            if raw_score is None:
+                raw_score = item.get("score")
+            try:
+                score_val = float(raw_score) if raw_score is not None else 0.0
+            except (TypeError, ValueError):
+                score_val = 0.0
             hits.append(
                 SearchHit(
                     title=_clean(item.get("title") or url, 300),
@@ -276,7 +309,7 @@ class DeepSeekSearchProvider(SearchProvider):
                     content_markdown=raw_content or summary,
                     content_status="fetched" if raw_content else "snippet_only",
                     provider=self.name,
-                    score=float(item.get("rerank_score") or item.get("score") or 0.0),
+                    score=score_val,
                     published_date=_clean(
                         item.get("date")
                         or item.get("published_date")
@@ -294,11 +327,20 @@ class DeepSeekSearchProvider(SearchProvider):
     def fetch_url(self, url: str) -> tuple[str, str] | None:
         if not self.settings.deepseek_api_key.strip():
             return None
+        from .retrieval import assert_public_http_url
+
+        try:
+            assert_public_http_url(url)
+        except ValueError:
+            return None
         try:
             payload = self._post("v1/tools/fetch", {"url": url}, stage="fetch")
         except SearchReaderError:
             return None
-        content = str(payload.get("content") or "").strip()
+        raw_content = payload.get("content")
+        if not isinstance(raw_content, str):
+            return None
+        content = raw_content.strip()
         if not content:
             return None
         title = _clean(payload.get("title") or url, 300)
@@ -482,14 +524,17 @@ class WigoloProvider(SearchProvider):
 
     def extract(self, hits: list[SearchHit], query: str) -> dict[str, str]:
         del query
+        from .retrieval import assert_public_http_url
+
         extracted: dict[str, str] = {}
         for hit in hits:
             if hit.content:
                 extracted[hit.url] = hit.content
                 continue
             try:
+                assert_public_http_url(hit.url)
                 payload = self._post("fetch", {"url": hit.url})
-            except SearchReaderError:
+            except (SearchReaderError, ValueError):
                 continue
             content = next(
                 (

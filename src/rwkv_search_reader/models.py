@@ -83,6 +83,7 @@ class ResearchPlan:
     retrieval_points: list[str] = field(default_factory=list)
     direct_urls: list[str] = field(default_factory=list)
     discovery_fields: list[str] = field(default_factory=list)
+    reason: str = ""
 
 
 @dataclass(slots=True)

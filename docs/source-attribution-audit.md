@@ -65,7 +65,7 @@
 
 ## 部署验收（2026-09-15，用户随后授权）
 
-已部署以上代码。先暂停接收新任务并复查队列为空，再重新加载 API 和 worker；分类及回答模型进程未重启。模型权重和 API 协议不变。部署前备份：`/home/chase/apps/rwkv-search-reader/data/before-source-fix-20260915-132520/`。部署校验记录：`evals/results/source-fix-deployment.json`。
+已部署以上代码。先暂停接收新任务并复查队列为空，再重新加载 API 和 worker；分类及回答模型进程未重启。模型权重和 API 协议不变。部署前备份：`data/before-source-fix-20260915-132520/`。部署校验记录：`evals/results/source-fix-deployment.json`。
 
 公网判断 true/false 均正常。原失败请求复测任务 `7f0cd723c6af4f4d923b3f1b09211c57` 返回 `Python 官方文档入口：https://docs.python.org/zh-cn/3 [S2]`，S2 对应实际读取的同一官网地址。任务 done，22 个正文增量与最终正文一致。
 

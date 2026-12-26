@@ -104,9 +104,37 @@ DSH_WEB_TOOLS_CATALOG: tuple[dict[str, Any], ...] = (
 
 DSH_STOP_TEXTS: tuple[str, ...] = ("</tool_call>", "<EOD>", "✿", "\nUser:", "\nSystem:")
 
-_BLANK_LINES_RE = re.compile(r"\n[ \t\u3000]*(?:\n[ \t\u3000]*)+")
+_BLANK_LINES_RE = re.compile(r"\n(?:[ \t\u3000]*\n)+")
 _TRAILING_SPACE_RE = re.compile(r"[ \t\u3000]+\n")
 _HAN_RE = re.compile(r"[\u3400-\u9fff]")
+_UNTRUSTED_WIRE_TAG_RE = re.compile(
+    r"</?(?:tool_call|tool_calls|tool_response|no_tool_call|think)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+
+def sanitize_untrusted_wire_text(text: str) -> str:
+    """Neutralize RWKV `<EOD>` (Token 0), wire delimiters, and spoofed role headers in untrusted web text."""
+
+    if not text:
+        return ""
+    out = (
+        str(text)
+        .replace("<EOD>", "[EOD]")
+        .replace("✿", "*")
+        .replace("<｜DSML｜", "[DSML]")
+    )
+    out = _UNTRUSTED_WIRE_TAG_RE.sub(
+        lambda m: m.group(0).replace("<", "[").replace(">", "]"),
+        out,
+    )
+    lines: list[str] = []
+    for line in out.splitlines():
+        if line.lstrip().startswith(("System:", "User:", "Assistant:")):
+            lines.append("[external] " + line)
+        else:
+            lines.append(line)
+    return "\n".join(lines)
 _PLANNING_MARKERS = (
     "让我",
     "我需要",
@@ -256,19 +284,23 @@ def format_dsh_search_output(
 
     parts: list[str] = [EXTERNAL_WEB_CONTENT_NOTICE]
     if summary.strip():
-        parts.append(summary.strip())
+        parts.append(sanitize_untrusted_wire_text(summary.strip()))
     if hits:
         lines: list[str] = []
         for h in hits:
-            label = (h.title or "").strip() or (urlsplit(h.url).hostname or h.url)
+            label = sanitize_untrusted_wire_text(
+                (h.title or "").strip() or (urlsplit(h.url).hostname or h.url)
+            )
             meta: list[str] = []
-            snippet = " ".join((h.snippet or h.content or "").split()).strip()
+            snippet = sanitize_untrusted_wire_text(
+                " ".join((h.snippet or h.content or "").split()).strip()
+            )
             if len(snippet) > 480:
                 snippet = snippet[:477] + "..."
             if snippet:
                 meta.append(snippet)
             if h.published_date:
-                meta.append(f"({h.published_date})")
+                meta.append(f"({sanitize_untrusted_wire_text(h.published_date)})")
             suffix = f" — {' '.join(meta)}" if meta else ""
             lines.append(f"- [{label}]({h.url}){suffix}")
         parts.append("Sources:\n" + "\n".join(lines))
@@ -276,14 +308,15 @@ def format_dsh_search_output(
         parts.append("No results found.")
     if truncated and hits:
         parts.append(f"(Showing the first {len(hits)} sources. Refine the query for more.)")
-    parts.append("Cite the relevant URLs above as markdown links in your answer.")
+    if hits:
+        parts.append("Cite the relevant URLs above as markdown links in your answer.")
     return "\n\n".join(parts)
 
 
 def format_dsh_fetch_output(url: str, content: str, *, status_code: int = 200) -> str:
     """Port of `formatFetchOutput` in `deepseek-harness/packages/web/tool-web/src/fetch.ts`."""
 
-    body = content.strip() or "(empty page)"
+    body = sanitize_untrusted_wire_text(content.strip()) or "(empty page)"
     return f"Fetched {url} (HTTP {status_code})\n\n{EXTERNAL_WEB_CONTENT_NOTICE}\n\n{body}"
 
 
@@ -302,6 +335,16 @@ def render_dsh_prompt(
     for entry in entries:
         role = entry["role"]
         raw_text = entry.get("text", "")
+        if role == "user":
+            if raw_text.startswith("<tool_response>") and raw_text.endswith("</tool_response>"):
+                inner = raw_text[len("<tool_response>") : -len("</tool_response>")]
+                raw_text = (
+                    "<tool_response>"
+                    + inner.replace("<EOD>", "[EOD]").replace("✿", "*")
+                    + "</tool_response>"
+                )
+            else:
+                raw_text = sanitize_untrusted_wire_text(raw_text)
         content = collapse_block(raw_text) if role == "assistant" else clean_chat_text(raw_text)
         if not content:
             continue
@@ -313,7 +356,7 @@ def render_dsh_prompt(
         if thinking:
             out += f" {THINK_OPENING_FULL}"
         elif prefill:
-            out += f" {prefill}"
+            out += f" {THINK_CLOSED}{prefill}"
     return out
 
 
@@ -396,24 +439,63 @@ def fold_dsh_history_epoch(
         else:
             idx += 1
 
+    def _ledger_excerpt(raw_obs: str, limit: int = 600) -> str:
+        cleaned = raw_obs.replace(EXTERNAL_WEB_CONTENT_NOTICE, "")
+        cleaned = re.sub(r"^Fetched\s+\S+\s+\(HTTP\s+\d+\)\s*", "", cleaned.strip())
+        cleaned = sanitize_untrusted_wire_text(" ".join(cleaned.split())).strip()
+        if len(cleaned) > limit:
+            cleaned = cleaned[: limit - 3] + "..."
+        return cleaned
+
+    def _build_folded(keep_n: int, res_cap: int, excerpt_len: int) -> list[dict[str, str]]:
+        folded_pairs = pairs[:-keep_n] if keep_n > 0 else pairs
+        kept_start = pairs[-keep_n][0] if keep_n > 0 else len(history_items)
+        ledger_lines = ["[Epoch State Ledger — earlier web tool steps folded to stay within sweet-spot window]"]
+        for step_no, (_, _, call_item, res_item) in enumerate(folded_pairs, start=1):
+            status = "ok" if res_item["ok"] else "error"
+            snippet = _ledger_excerpt(res_item["text"], limit=excerpt_len)
+            ledger_lines.append(
+                f"- Step {step_no}: {call_item['name']}({prompt_json(call_item['args'])}) [{status}] -> {snippet}"
+            )
+        slimmed_tail: list[dict[str, Any]] = []
+        for item in history_items[kept_start:]:
+            if item.get("kind") == "result" and len(str(item.get("text") or "")) > res_cap:
+                slimmed_tail.append({**item, "text": truncate_dsh_result(item["text"], res_cap)})
+            else:
+                slimmed_tail.append(item)
+        folded_items = [
+            *history_items[: turn_start + 1],
+            {"kind": "note", "text": "\n".join(ledger_lines)},
+            *slimmed_tail,
+        ]
+        return build_entries(folded_items)
+
     if len(pairs) <= keep_recent_pairs:
+        # Still slim oversized recent tool results when over budget.
+        for cap in (max(1200, max_result_chars // 2), max(800, max_result_chars // 4), 1200):
+            slim_items = [
+                {**it, "text": truncate_dsh_result(it["text"], cap)}
+                if it.get("kind") == "result" and len(str(it.get("text") or "")) > cap
+                else it
+                for it in history_items
+            ]
+            cand_entries = build_entries(slim_items)
+            if estimate_rwkv_tokens(render_dsh_prompt(cand_entries, thinking=thinking)) <= budget_tokens:
+                return cand_entries, True
         return full_entries, False
 
-    folded_pairs = pairs[:-keep_recent_pairs]
-    kept_start = pairs[-keep_recent_pairs][0]
-    ledger_lines = ["[Epoch State Ledger — earlier web tool steps folded to stay within 9.6K window]"]
-    for step_no, (_, _, call_item, res_item) in enumerate(folded_pairs, start=1):
-        status = "ok" if res_item["ok"] else "error"
-        snippet = " ".join(res_item["text"].split())[:320]
-        ledger_lines.append(
-            f"- Step {step_no}: {call_item['name']}({prompt_json(call_item['args'])}) [{status}] -> {snippet}"
-        )
-    folded_items = [
-        *history_items[: turn_start + 1],
-        {"kind": "note", "text": "\n".join(ledger_lines)},
-        *history_items[kept_start:],
-    ]
-    return build_entries(folded_items), True
+    for keep_n, res_cap, excerpt_len in (
+        (keep_recent_pairs, max_result_chars, 600),
+        (keep_recent_pairs, min(max_result_chars, 3600), 420),
+        (1, min(max_result_chars, 2400), 320),
+        (1, min(max_result_chars, 1200), 220),
+    ):
+        if keep_n >= len(pairs):
+            continue
+        cand_entries = _build_folded(keep_n, res_cap, excerpt_len)
+        if estimate_rwkv_tokens(render_dsh_prompt(cand_entries, thinking=thinking)) <= budget_tokens:
+            return cand_entries, True
+    return _build_folded(min(1, len(pairs) - 1), 1000, 200), True
 
 
 def parse_dsh_output(
@@ -431,7 +513,7 @@ def parse_dsh_output(
         text += "</tool_call>"
     elif matched_stop and matched_stop != "</tool_call>" and text.endswith(matched_stop):
         text = text[: -len(matched_stop)]
-    for stop in ("\nUser:", "\nSystem:", "<EOD>", "✿"):
+    for stop in ("\nUser:", "\nSystem:", "\nAssistant:", "<EOD>", "✿"):
         pos = text.find(stop)
         if pos >= 0:
             text = text[:pos]
@@ -440,7 +522,7 @@ def parse_dsh_output(
     if thinking:
         whole = text if text.lstrip().startswith("<think>") else (THINK_OPENING_FULL + text)
         gt = whole.find(">")
-        end_think = whole.find("</think>")
+        end_think = whole.rfind("</think>")
         if end_think < 0:
             return {
                 "kind": "error",
@@ -452,17 +534,26 @@ def parse_dsh_output(
     else:
         body = text.strip()
         if "</think>" in body:
-            r_part, _, rest = body.partition("</think>")
+            r_part, _, rest = body.rpartition("</think>")
             reasoning = r_part.removeprefix("<think>")
             body = rest.strip()
 
     if not body:
         return {"kind": "error", "error_kind": "empty", "reasoning": reasoning}
 
-    # Check for `<tool_call>...</tool_call>` outside markdown code fences
+    # Check for genuine `<tool_call>...</tool_call>` outside markdown code fences and prose quotations.
     tc_idx = body.rfind("<tool_call>")
-    if tc_idx >= 0 and "```" not in body[tc_idx:]:
-        end_tc = body.find("</tool_call>", tc_idx + len("<tool_call>"))
+    prefix_before_tc = body[:tc_idx] if tc_idx >= 0 else ""
+    in_code_fence = (prefix_before_tc.count("```") % 2) == 1
+    end_tc = body.find("</tool_call>", tc_idx + len("<tool_call>")) if tc_idx >= 0 else -1
+    has_prose_preamble = len(prefix_before_tc.strip()) > 24
+    if (
+        tc_idx >= 0
+        and not in_code_fence
+        and not has_prose_preamble
+        and "```" not in body[tc_idx:]
+        and (end_tc >= 0 or finish_reason != "length")
+    ):
         inner = (
             body[tc_idx + len("<tool_call>") : end_tc]
             if end_tc >= 0
@@ -637,12 +728,18 @@ def _release_dsh_endpoint(url: str) -> None:
             _DSH_INFLIGHT[url] = cur - 1
 
 
+def _evict_dsh_affinity(session_key: str, failed_url: str) -> None:
+    with _DSH_ROUTE_LOCK:
+        if session_key and _DSH_SESSION_AFFINITY.get(session_key) == failed_url:
+            _DSH_SESSION_AFFINITY.pop(session_key, None)
+
+
 _FRESHNESS_QUERY_RE = re.compile(
     r"最新|新版本|下一版本|下个版本|当前版本|目前版本|什么时候(?:发布|上线|更新|出)|几号(?:发布|上线|更新)|"
     r"\b(?:latest|newest|upcoming|next\s+version|new\s+version|current\s+version|when\s+(?:is|will|does))\b",
     re.IGNORECASE,
 )
-_YEAR_TOKEN_RE = re.compile(r"\b(20[0-3]\d)\b")
+_YEAR_TOKEN_RE = re.compile(r"(?<!\d)(20[0-3]\d)(?!\d)")
 _VERSION_TOKEN_RE = re.compile(r"(?<![\d.])(\d{1,2}\.\d{1,2}(?:\.\d{1,2})?)(?![\d.])")
 
 
@@ -702,16 +799,17 @@ def _sanitize_freshness_queries(
             seen.add(q.casefold())
             cleaned.append(q)
 
-    anchor_q = f"{question} {now_year}"
-    if anchor_q.casefold() not in seen:
-        cleaned.insert(0, anchor_q)
-        seen.add(anchor_q.casefold())
+    if not sources:
+        anchor_q = f"{question} {now_year}"
+        if anchor_q.casefold() not in seen:
+            cleaned.insert(0, anchor_q)
+            seen.add(anchor_q.casefold())
 
-    if re.search(r"新版本|下一|什么时候|几号|upcoming|next", question, re.IGNORECASE):
-        preview_q = f"{question} 前瞻 公告 {now_year}" if _HAN_RE.search(question) else f"{question} preview official {now_year}"
-        if preview_q.casefold() not in seen and len(cleaned) < 4:
-            cleaned.append(preview_q)
-            seen.add(preview_q.casefold())
+        if re.search(r"新版本|下一|什么时候|几号|upcoming|next", question, re.IGNORECASE):
+            preview_q = f"{question} 前瞻 公告 {now_year}" if _HAN_RE.search(question) else f"{question} preview official {now_year}"
+            if preview_q.casefold() not in seen and len(cleaned) < 4:
+                cleaned.append(preview_q)
+                seen.add(preview_q.casefold())
 
     return cleaned[:4]
 
@@ -814,10 +912,15 @@ class _DshAnswerDeltaStreamer:
         lstripped = after.lstrip()
         if not lstripped:
             return
-        if lstripped.startswith("<"):
+        if lstripped.startswith("<") or lstripped.startswith("Assistant:"):
             self._aborted = True
             return
-        if "<tool_call>" in lstripped or "<no_tool_call>" in lstripped:
+        if (
+            "<tool_call>" in lstripped
+            or "<no_tool_call>" in lstripped
+            or "<think>" in lstripped
+            or "\nAssistant:" in lstripped
+        ):
             self._aborted = True
             return
         if not self._started_notice:
@@ -839,9 +942,15 @@ class _DshAnswerDeltaStreamer:
 class DshWebAgent:
     """Executes multi-step Search + Fetch in native DeepSeek Harness (`dsh-rwkv-plugin`) wire format."""
 
-    def __init__(self, settings: Settings, provider: SearchProvider) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        provider: SearchProvider,
+        call_observer: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self.settings = settings
         self.provider = provider
+        self.call_observer = call_observer
         self._rr = 0
 
     def _make_client(self, url: str, session_key: str) -> OpenAICompatibleClient:
@@ -865,6 +974,13 @@ class DshWebAgent:
             context_window=self.settings.rwkv_context_window,
             adapter_config=adapter_cfg,
         )
+
+    def _observe_call(self, event: dict[str, Any]) -> None:
+        if self.call_observer is not None:
+            try:
+                self.call_observer(event)
+            except Exception:
+                pass
 
     def _next_client(self) -> OpenAICompatibleClient:
         urls = self.settings.rwkv_base_urls or (self.settings.rwkv_base_url,)
@@ -937,13 +1053,24 @@ class DshWebAgent:
 
         def register_hit(hit: SearchHit) -> SearchHit:
             norm = normalize_url(hit.url) or hit.url
-            key = norm.split("#", 1)[0].casefold()
+            key = norm.casefold()
             existing = source_by_url.get(key)
             if existing is not None:
-                if len(hit.content) > len(existing.content):
-                    existing.content = hit.content[: self.settings.max_evidence_chars]
-                    existing.content_markdown = hit.content_markdown or hit.content
-                    existing.content_status = "fetched"
+                new_year = _hit_year(hit) or 0
+                old_year = _hit_year(existing) or 0
+                if len(hit.content) > len(existing.content) or new_year > old_year:
+                    if hit.title:
+                        existing.title = hit.title
+                    if hit.snippet:
+                        existing.snippet = hit.snippet
+                    if hit.published_date and new_year >= old_year:
+                        existing.published_date = hit.published_date
+                    if hit.content:
+                        existing.content = hit.content[: self.settings.max_evidence_chars]
+                    if hit.content_markdown:
+                        existing.content_markdown = hit.content_markdown
+                    if hit.content_status == "fetched":
+                        existing.content_status = "fetched"
                 return existing
             hit.source_id = f"S{len(sources) + 1}"
             hit.canonical_url = norm
@@ -951,7 +1078,25 @@ class DshWebAgent:
             source_by_url[key] = hit
             return hit
 
+        terminal_search_error: str | None = None
+
+        def _is_terminal_search_error(msg: str) -> bool:
+            low = msg.casefold()
+            return any(
+                tok in low
+                for tok in (
+                    "http 401",
+                    "http 402",
+                    "http 403",
+                    "insufficient_balance",
+                    "insufficient balance",
+                    "invalid api key",
+                    "unauthorized",
+                )
+            )
+
         def execute_dsh_tool(name: str, args: dict[str, Any]) -> tuple[str, bool]:
+            nonlocal terminal_search_error
             if name == "web_search":
                 q_list = [str(x).strip() for x in (args.get("queries") or []) if str(x).strip()]
                 if not q_list:
@@ -971,28 +1116,40 @@ class DshWebAgent:
                 seen_urls: set[str] = set()
                 truncated = False
                 search_t0 = time.perf_counter()
-                try:
-                    if len(q_list) == 1:
-                        batch_lists = [
+                batch_lists: list[list[SearchHit]] = []
+                batch_errors: list[str] = []
+                if len(q_list) == 1:
+                    try:
+                        batch_lists.append(
                             self.provider.search_with_context(
                                 q_list[0], max_results, ori_question=question
                             )
+                        )
+                    except SearchReaderError as exc:
+                        batch_errors.append(str(exc))
+                else:
+                    per_q = max(4, max_results)
+                    with ThreadPoolExecutor(max_workers=min(8, len(q_list))) as pool:
+                        futs = [
+                            pool.submit(
+                                self.provider.search_with_context,
+                                q,
+                                per_q,
+                                ori_question=question,
+                            )
+                            for q in q_list
                         ]
-                    else:
-                        per_q = max(4, max_results)
-                        with ThreadPoolExecutor(max_workers=min(8, len(q_list))) as pool:
-                            futs = [
-                                pool.submit(
-                                    self.provider.search_with_context,
-                                    q,
-                                    per_q,
-                                    ori_question=question,
-                                )
-                                for q in q_list
-                            ]
-                            batch_lists = [f.result() for f in futs]
-                except SearchReaderError as exc:
-                    return f"web_search failed: {exc}", False
+                        for f in futs:
+                            try:
+                                batch_lists.append(f.result())
+                            except SearchReaderError as exc:
+                                batch_errors.append(str(exc))
+                if not batch_lists and batch_errors:
+                    err_msg = batch_errors[0]
+                    if _is_terminal_search_error(err_msg):
+                        terminal_search_error = err_msg
+                        warnings.append(f"web_search unavailable: {err_msg}")
+                    return f"web_search failed: {err_msg}", False
                 search_ms = round((time.perf_counter() - search_t0) * 1000, 1)
 
                 queries.extend(q_list)
@@ -1004,7 +1161,7 @@ class DshWebAgent:
                         if rank_idx >= len(bl):
                             continue
                         h = bl[rank_idx]
-                        norm_u = (normalize_url(h.url) or h.url).split("#", 1)[0].casefold()
+                        norm_u = (normalize_url(h.url) or h.url).casefold()
                         if not norm_u or norm_u in seen_urls:
                             continue
                         seen_urls.add(norm_u)
@@ -1043,14 +1200,20 @@ class DshWebAgent:
                 url = normalize_url(str(args.get("url") or "").strip())
                 if not url:
                     return "url must be a non-empty HTTP(S) URL", False
+                try:
+                    from .retrieval import assert_public_http_url
+
+                    assert_public_http_url(url)
+                except (SearchReaderError, ValueError) as exc:
+                    return f"Blocked non-public URL ({exc})", False
                 host = urlsplit(url).hostname or url
                 emit("reading", {"url": url, "message": f"正在读取网页：{host}"})
                 fetch_t0 = time.perf_counter()
-                cache_key = url.split("#", 1)[0].casefold()
+                cache_key = url.casefold()
                 cached_hit = source_by_url.get(cache_key)
                 cached_body = (
                     (cached_hit.content_markdown or cached_hit.content or "").strip()
-                    if cached_hit is not None
+                    if cached_hit is not None and cached_hit.content_status == "fetched"
                     else ""
                 )
                 if len(cached_body) >= 500 and "数据加载中" not in cached_body:
@@ -1065,7 +1228,10 @@ class DshWebAgent:
                         },
                     )
                     return format_dsh_fetch_output(url, cached_body, status_code=200), True
-                fetched = self.provider.fetch_url(url)
+                try:
+                    fetched = self.provider.fetch_url(url)
+                except SearchReaderError as exc:
+                    return f"HTTP fetch failed for {url}: {exc}", False
                 fetch_ms = round((time.perf_counter() - fetch_t0) * 1000, 1)
                 if not fetched or not fetched[1].strip():
                     return f"HTTP fetch failed or returned empty body for {url}", False
@@ -1080,7 +1246,7 @@ class DshWebAgent:
                         "char_count": len(content),
                     },
                 )
-                if len(content.strip()) < 260 or "数据加载中" in content or "訂閱最新資訊" in content:
+                if len(content.strip()) < 100 or "数据加载中" in content or "訂閱最新資訊" in content:
                     content = (
                         f"{content.strip()}\n\n"
                         "[Note: This URL returned a dynamic SPA index shell without full article text. "
@@ -1115,6 +1281,92 @@ class DshWebAgent:
         pinned_url = _acquire_dsh_endpoint(urls, session_key)
         pinned_client = self._make_client(pinned_url, session_key)
         answering_emitted = False
+        consecutive_empty_searches = 0
+        call_seq = 0
+
+        def _call_raw_with_failover(
+            prompt_text: str,
+            *,
+            max_tokens: int,
+            stop: tuple[str, ...] | list[str],
+            thinking: bool,
+            has_tools: bool,
+            stage: str,
+            on_raw_delta: Callable[[str], None] | None,
+            temperature_override: float | None = None,
+        ) -> tuple[str, str, str | None, int | None]:
+            nonlocal pinned_url, pinned_client, call_seq
+            candidate_urls = [pinned_url, *(u for u in urls if u != pinned_url)]
+            last_exc: SearchReaderError | None = None
+            for idx, cand_url in enumerate(candidate_urls):
+                emitted_any = False
+
+                def _track_delta(piece: str) -> None:
+                    nonlocal emitted_any
+                    if piece:
+                        emitted_any = True
+                    if on_raw_delta is not None:
+                        on_raw_delta(piece)
+
+                if idx > 0:
+                    _evict_dsh_affinity(session_key, pinned_url)
+                    _release_dsh_endpoint(pinned_url)
+                    pinned_url = cand_url
+                    with _DSH_ROUTE_LOCK:
+                        _DSH_INFLIGHT[pinned_url] = _DSH_INFLIGHT.get(pinned_url, 0) + 1
+                    pinned_client = self._make_client(pinned_url, session_key)
+                call_seq += 1
+                call_id = f"dsh-{call_seq}"
+                call_t0 = time.perf_counter()
+                ctx = {
+                    "call_id": call_id,
+                    "stage": stage,
+                    "model": self.settings.rwkv_model,
+                    "base_url": pinned_url,
+                    "protocol": "dsh",
+                    "max_tokens": max_tokens,
+                }
+                self._observe_call({**ctx, "state": "started"})
+                pinned_client.on_request = (
+                    (lambda ev, _ctx=ctx: self._observe_call({**_ctx, **ev}))
+                    if self.call_observer is not None
+                    else None
+                )
+                try:
+                    result = pinned_client.raw_continuation(
+                        prompt_text,
+                        max_tokens=max_tokens,
+                        stop=stop,
+                        thinking=thinking,
+                        has_tools=has_tools,
+                        stage=stage,
+                        on_raw_delta=_track_delta if on_raw_delta is not None else None,
+                        temperature_override=temperature_override,
+                    )
+                    self._observe_call(
+                        {
+                            **ctx,
+                            "state": "returned",
+                            "elapsed_ms": round((time.perf_counter() - call_t0) * 1000, 1),
+                        }
+                    )
+                    return result
+                except SearchReaderError as exc:
+                    self._observe_call(
+                        {
+                            **ctx,
+                            "state": "error",
+                            "error": f"模型请求失败：{type(exc).__name__}",
+                            "elapsed_ms": round((time.perf_counter() - call_t0) * 1000, 1),
+                        }
+                    )
+                    last_exc = exc
+                    if emitted_any or idx == len(candidate_urls) - 1:
+                        raise
+                finally:
+                    pinned_client.on_request = None
+            assert last_exc is not None
+            raise last_exc
 
         def notify_answering() -> None:
             nonlocal answering_emitted
@@ -1162,7 +1414,8 @@ class DshWebAgent:
                         on_answer_start=notify_answering,
                     )
                     t0 = time.perf_counter()
-                    raw, reason, matched_stop, prompt_tokens = pinned_client.raw_continuation(
+                    turn1_temp = 0.35 if (step_idx == 1 and attempt == 0) else None
+                    raw, reason, matched_stop, prompt_tokens = _call_raw_with_failover(
                         prompt,
                         max_tokens=min(3072, self.settings.rwkv_max_tokens + 1024),
                         stop=DSH_STOP_TEXTS,
@@ -1170,6 +1423,7 @@ class DshWebAgent:
                         has_tools=True,
                         stage="dsh_agent",
                         on_raw_delta=streamer.feed,
+                        temperature_override=turn1_temp,
                     )
                     # DSH §3.1.2: if model mentioned `</tool_call>` inside `<think>` before `</think>`, resume!
                     resumes = 0
@@ -1179,10 +1433,11 @@ class DshWebAgent:
                         and "</think>" not in raw
                         and resumes < 3
                     ):
-                        streamer.feed("</tool_call>")
-                        raw += "</tool_call>"
+                        if not raw.endswith("</tool_call>"):
+                            streamer.feed("</tool_call>")
+                            raw += "</tool_call>"
                         resumes += 1
-                        more_raw, reason, matched_stop, _ = pinned_client.raw_continuation(
+                        more_raw, reason, matched_stop, _ = _call_raw_with_failover(
                             prompt + raw,
                             max_tokens=1536,
                             stop=DSH_STOP_TEXTS,
@@ -1197,7 +1452,7 @@ class DshWebAgent:
                     if use_thinking and reason == "length" and "</think>" not in raw:
                         streamer.feed("</think>")
                         raw += "</think>"
-                        more_raw, reason, matched_stop, _ = pinned_client.raw_continuation(
+                        more_raw, reason, matched_stop, _ = _call_raw_with_failover(
                             prompt + raw,
                             max_tokens=1024,
                             stop=DSH_STOP_TEXTS,
@@ -1208,9 +1463,6 @@ class DshWebAgent:
                         )
                         raw += more_raw
 
-                    if streamer.emitted_text and not streamed_answer:
-                        streamed_answer = streamer.emitted_text
-
                     call_ms = round((time.perf_counter() - t0) * 1000, 1)
                     last_raw_output = raw
                     cand = parse_dsh_output(
@@ -1219,6 +1471,8 @@ class DshWebAgent:
                         finish_reason=reason,
                         matched_stop=matched_stop,
                     )
+                    if cand["kind"] == "final" and streamer.emitted_text and not streamed_answer:
+                        streamed_answer = streamer.emitted_text
                     model_calls.append(
                         {
                             "step": step_idx,
@@ -1274,6 +1528,12 @@ class DshWebAgent:
                     break
 
                 if parsed["kind"] == "unknown_tool":
+                    unk_key = f"unknown\x00{parsed['name']}"
+                    if unk_key in failed_keys:
+                        warnings.append(f"dsh_agent: repeated unknown tool {parsed['name']} triggered closeout")
+                        force_closeout = True
+                        break
+                    failed_keys.add(unk_key)
                     call_id = f"call_{uuid.uuid4().hex[:16]}"
                     history_items.append(
                         {"kind": "call", "id": call_id, "name": parsed["name"], "args": parsed["args"]}
@@ -1312,20 +1572,43 @@ class DshWebAgent:
                 history_items.append(
                     {"kind": "result", "id": call_id, "name": t_name, "ok": ok, "text": obs_text}
                 )
+                if terminal_search_error is not None:
+                    final_answer = (
+                        "当前外部检索服务暂时不可用（上游检索接口返回鉴权或额度错误），"
+                        "因此无法核实最新外部信息。请检查检索服务配置或额度后再试。"
+                        if _HAN_RE.search(question)
+                        else "External web search is currently unavailable (upstream authentication or balance error), "
+                        "so I cannot verify live external facts right now. Please check the search provider configuration and try again."
+                    )
+                    break
                 if ok:
                     success_keys.add(key)
+                    if t_name == "web_search" and "No results found." in obs_text:
+                        consecutive_empty_searches += 1
+                        if consecutive_empty_searches >= 3:
+                            warnings.append("dsh_agent: repeated empty search results triggered closeout")
+                            force_closeout = True
+                            break
+                    else:
+                        consecutive_empty_searches = 0
                 else:
                     failed_keys.add(key)
 
             if not final_answer or force_closeout and not final_answer:
                 # DSH §3.5 Forced Closeout: withdraw tools and ask for prose answer from collected results
                 emit("finalizing", {"source_count": len(sources), "message": "正在根据已检索证据生成回答"})
+                closeout_sys = DSH_WEB_SYSTEM_HEAD
+                if date_line:
+                    closeout_sys = f"{closeout_sys}\n{date_line}"
+                if task_contract:
+                    closeout_sys = f"{closeout_sys}\n{task_contract}"
                 entries, _ = fold_dsh_history_epoch(
-                    {"role": "system", "text": DSH_WEB_SYSTEM_HEAD},
+                    {"role": "system", "text": closeout_sys},
                     history_items,
                     thinking=use_thinking,
                     max_result_chars=self.settings.max_evidence_chars,
                     budget_tokens=self.settings.pi_epoch_budget_tokens,
+                    date_anchor=date_reminder_anchor,
                 )
                 for close_idx, close_note in enumerate(
                     (ONE_STAGE_ANSWER_INSTRUCTION, ANSWER_STAGE_REASK)
@@ -1350,10 +1633,10 @@ class DshWebAgent:
                         on_reasoning_delta=on_reasoning_delta,
                         on_answer_start=notify_answering,
                     )
-                    raw, reason, matched_stop, _ = pinned_client.raw_continuation(
+                    raw, reason, matched_stop, _ = _call_raw_with_failover(
                         prompt,
                         max_tokens=self.settings.rwkv_max_tokens,
-                        stop=("<EOD>", "✿", "\nUser:", "\nSystem:"),
+                        stop=("<EOD>", "\nUser:", "\nSystem:", "\nAssistant:"),
                         thinking=try_think,
                         has_tools=False,
                         stage="finalize",
@@ -1436,7 +1719,7 @@ class DshWebAgent:
             queries=queries,
             sources=sources,
             evidence=evidence,
-            retrieval_mode="dsh-native",
+            retrieval_mode="direct" if not sources else "dsh-native",
             search_provider=self.provider.name,
             reader_mode=DSH_WIRE_VERSION,
             degraded=bool(warnings),

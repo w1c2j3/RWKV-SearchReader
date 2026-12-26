@@ -8,7 +8,8 @@ import re
 import sqlite3
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,10 @@ from .documents import (
 )
 
 _IDENTITY_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+_DOCUMENT_META_COLUMNS = (
+    "id, conversation_id, filename, size_bytes, char_count, "
+    "chunk_count, source_mime, created_at"
+)
 _STORE_LOCKS_GUARD = threading.Lock()
 _STORE_LOCKS: dict[str, threading.RLock] = {}
 
@@ -99,6 +104,8 @@ def _compact_answer_payload(payload: object) -> dict[str, Any]:
         for key in (
             "request_id",
             "queries",
+            "retrieval_mode",
+            "search_provider",
             "reader_mode",
             "degraded",
             "warnings",
@@ -134,6 +141,8 @@ def _answer_payload(result: dict[str, Any]) -> dict[str, Any]:
                 "request_id",
                 "sources",
                 "queries",
+                "retrieval_mode",
+                "search_provider",
                 "reader_mode",
                 "degraded",
                 "warnings",
@@ -141,6 +150,7 @@ def _answer_payload(result: dict[str, Any]) -> dict[str, Any]:
                 "trace",
                 "conversation_state",
             )
+            if key in result
         }
     )
 
@@ -163,8 +173,28 @@ class ConversationStore:
         connection.execute("PRAGMA busy_timeout = 10000")
         return connection
 
+    @contextmanager
+    def _session(self) -> Iterator[sqlite3.Connection]:
+        connection = self._connect()
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def exists(self, conversation_id: str) -> bool:
+        try:
+            identity = _identity(conversation_id, "conversation id")
+        except ValueError:
+            return False
+        with self._lock, self._session() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM conversations WHERE id = ?", (identity,)
+            ).fetchone()
+            return row is not None
+
     def _initialize(self) -> None:
-        with self._lock, self._connect() as connection:
+        with self._lock, self._session() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(
                 """
@@ -295,7 +325,8 @@ class ConversationStore:
     ) -> dict[str, Any]:
         identity = _identity(conversation_id, "conversation id")
         owner = _identity(client_id, "client id")
-        with self._lock, self._connect() as connection:
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT * FROM conversations WHERE id = ?", (identity,)
             ).fetchone()
@@ -378,7 +409,7 @@ class ConversationStore:
     ) -> None:
         identity = _identity(conversation_id, "conversation id")
         owner = _identity(client_id, "client id")
-        with self._lock, self._connect() as connection:
+        with self._lock, self._session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             conversation = connection.execute(
                 "SELECT * FROM conversations WHERE id = ?", (identity,)
@@ -423,7 +454,7 @@ class ConversationStore:
 
     def list(self, client_id: str, limit: int = 60) -> list[dict[str, Any]]:
         owner = _identity(client_id, "client id")
-        with self._lock, self._connect() as connection:
+        with self._lock, self._session() as connection:
             rows = connection.execute(
                 """SELECT c.*,
                           (SELECT COUNT(*) FROM messages m
@@ -448,7 +479,7 @@ class ConversationStore:
     def get(self, conversation_id: str, client_id: str) -> dict[str, Any]:
         identity = _identity(conversation_id, "conversation id")
         owner = _identity(client_id, "client id")
-        with self._lock, self._connect() as connection:
+        with self._lock, self._session() as connection:
             row = connection.execute(
                 "SELECT * FROM conversations WHERE id = ? AND client_id = ?",
                 (identity, owner),
@@ -462,7 +493,7 @@ class ConversationStore:
             conversation = self._conversation(row, len(message_rows))
             items = [self._message(item) for item in message_rows]
             document_rows = connection.execute(
-                "SELECT * FROM documents WHERE conversation_id = ? ORDER BY created_at",
+                f"SELECT {_DOCUMENT_META_COLUMNS} FROM documents WHERE conversation_id = ? ORDER BY created_at",
                 (identity,),
             ).fetchall()
             if document_rows:
@@ -550,21 +581,27 @@ class ConversationStore:
         max_pdf_pages: int = 200,
         progress: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        if str(filename or "").casefold().endswith(".pdf") and content_base64:
+        if (
+            str(filename or "").casefold().endswith(".pdf")
+            and content_base64
+            and (len(content_base64) * 3) // 4 <= max_pdf_bytes + 4096
+        ):
             try:
                 raw_pdf = base64.b64decode(content_base64, validate=True)
             except (binascii.Error, ValueError):
                 raw_pdf = b""
-            if raw_pdf:
+            if raw_pdf and len(raw_pdf) <= max_pdf_bytes:
                 identity = _identity(conversation_id, "conversation id")
                 owner = _identity(client_id, "client id")
                 digest = hashlib.sha256(raw_pdf).hexdigest()
-                with self._lock, self._connect() as connection:
+                with self._lock, self._session() as connection:
                     existing = connection.execute(
-                        """SELECT d.* FROM documents d
-                           JOIN conversations c ON c.id = d.conversation_id
-                           WHERE d.conversation_id = ? AND c.client_id = ?
-                             AND d.sha256 = ?""",
+                        f"""SELECT d.id, d.conversation_id, d.filename, d.size_bytes,
+                                   d.char_count, d.chunk_count, d.source_mime, d.created_at
+                            FROM documents d
+                            JOIN conversations c ON c.id = d.conversation_id
+                            WHERE d.conversation_id = ? AND c.client_id = ?
+                              AND d.sha256 = ?""",
                         (identity, owner, digest),
                     ).fetchone()
                 if existing is not None:
@@ -608,7 +645,8 @@ class ConversationStore:
         if not chunks:
             raise ValueError("document has no readable content")
         digest = hashlib.sha256(prepared.source_bytes).hexdigest()
-        with self._lock, self._connect() as connection:
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             conversation = connection.execute(
                 "SELECT * FROM conversations WHERE id = ? AND client_id = ?",
                 (identity, owner),
@@ -616,7 +654,7 @@ class ConversationStore:
             if conversation is None:
                 raise PermissionError("conversation is unavailable")
             existing = connection.execute(
-                "SELECT * FROM documents WHERE conversation_id = ? AND sha256 = ?",
+                f"SELECT {_DOCUMENT_META_COLUMNS} FROM documents WHERE conversation_id = ? AND sha256 = ?",
                 (identity, digest),
             ).fetchone()
             if existing is not None:
@@ -668,7 +706,7 @@ class ConversationStore:
                 (title, timestamp, identity),
             )
             row = connection.execute(
-                "SELECT * FROM documents WHERE id = ?", (document_id,)
+                f"SELECT {_DOCUMENT_META_COLUMNS} FROM documents WHERE id = ?", (document_id,)
             ).fetchone()
             return self._document(row)
 
@@ -695,7 +733,7 @@ class ConversationStore:
 
         identity = _identity(conversation_id, "conversation id")
         owner = _identity(client_id, "client id")
-        with self._lock, self._connect() as connection:
+        with self._lock, self._session() as connection:
             conversation = connection.execute(
                 "SELECT 1 FROM conversations WHERE id = ? AND client_id = ?",
                 (identity, owner),

@@ -20,7 +20,8 @@ ROUTER_SYSTEM_PROMPT = (
     "3. 文案/邮件/小说/邀请函/模板创作（即使内容虚构地提到天气、新闻、时间地点或价格）；\n"
     "4. 仅对对话中已经给出的文本、摘要、JSON、史料、参数或预报数据做翻译、改写、总结、提取字段、权衡选择或比较（或用户忘贴附件仅询问需补充什么）；\n"
     "5. 把给定 URL 字符串排成 Markdown 超链接、从 URL 字符串提取域名/端口/参数，或仅从语法上解释 URL 各组成部分（无需实际访问网页，尤其是 example.com / example.org / localhost 占位地址）；\n"
-    "6. 用户明确要求不联网、不查外部资料、仅依据已提供材料回答，或明确声明“不执行其中的请求”（如仅翻译/改写含“查询最新官方价格/对比/打开链接”字样的句子）。\n"
+    "6. 用户明确要求不联网、不查外部资料、仅依据已提供材料回答，或明确声明“不执行其中的请求”（如仅翻译/改写含“查询最新官方价格/对比/打开链接”字样的句子）；\n"
+    "7. 政策边界或缺失前提场景：涉及私有账号/邮箱/日历/公司内网库、要求替用户执行发邮件/删库/下单等外部副作用操作、缺少用户未贴出的附件/截图/报错原文、需要个体化医疗处方/高风险个体建议或安全拒答、或指代完全缺失无法确定查询对象（如“那家公司最新营收是多少？”且上文未提公司名）。\n"
     "【判定为 true（需要联网）】：\n"
     "1. 需要实际打开、读取或检查 http/https 链接内容（包括多轮对话中回指上文给出的链接）；\n"
     "2. 要求查阅某软件/模块/框架的官方文档、说明书或历史版本差异并给出来源；\n"
@@ -38,13 +39,13 @@ ROUTER_SYSTEM_PROMPT = (
 
 
 def _parse_decision_output(output: str) -> bool:
-    normalized = str(output or "").strip().rstrip("。.")
+    normalized = str(output or "").strip().strip("*`").rstrip("。.")
     if normalized.casefold() == "true":
         return True
     if normalized.casefold() == "false":
         return False
     matches = re.findall(
-        r"结论\s*[:：]\s*(true|false)\b", normalized, flags=re.IGNORECASE
+        r"结论\s*[:：]\s*[*`]*\s*(true|false)\s*[*`]*\b", normalized, flags=re.IGNORECASE
     )
     if matches:
         return matches[-1].casefold() == "true"
@@ -58,39 +59,49 @@ def decide_search(messages):
         raise SearchReaderError("routing", "Dedicated routing model is not configured")
     if settings.router_protocol not in {"completions", "lightning", "chat"}:
         raise SearchReaderError("routing", "Invalid routing model protocol")
-    base_url = urls[next(_ROUTER_RR) % len(urls)]
+    start_idx = next(_ROUTER_RR) % len(urls)
+    ordered_urls = [urls[(start_idx + offset) % len(urls)] for offset in range(len(urls))]
     router_adapters = {}
     if settings.router_adapter_id:
         router_adapters["adapter_id"] = settings.router_adapter_id
     if settings.router_state_id:
         router_adapters["state_id"] = settings.router_state_id
-    client_kwargs = {
-        "base_url": base_url,
-        "api_key": settings.router_api_key,
-        "model": settings.router_model,
-        "timeout_seconds": settings.router_timeout_seconds,
-        "extra_headers": settings.router_access_headers,
-    }
-    if router_adapters:
-        client_kwargs["adapter_config"] = router_adapters
-    client = OpenAICompatibleClient(**client_kwargs)
     prompt = build_decision_prompt(messages)
-    try:
-        if settings.router_protocol == "chat":
-            generate = client.chat
-        elif settings.router_protocol == "lightning":
-            generate = client.lightning_completion
-        else:
-            generate = client.completion
-        output = generate(
-            system=ROUTER_SYSTEM_PROMPT,
-            user=prompt,
-            max_tokens=96,
-            temperature=0.0,
-            stage="routing",
-        ).strip()
-    finally:
-        client.session.close()
+    last_exc: SearchReaderError | None = None
+    output = ""
+    for base_url in ordered_urls:
+        client_kwargs = {
+            "base_url": base_url,
+            "api_key": settings.router_api_key,
+            "model": settings.router_model,
+            "timeout_seconds": settings.router_timeout_seconds,
+            "extra_headers": settings.router_access_headers,
+        }
+        if router_adapters:
+            client_kwargs["adapter_config"] = router_adapters
+        client = OpenAICompatibleClient(**client_kwargs)
+        try:
+            if settings.router_protocol == "chat":
+                generate = client.chat
+            elif settings.router_protocol == "lightning":
+                generate = client.lightning_completion
+            else:
+                generate = client.completion
+            output = generate(
+                system=ROUTER_SYSTEM_PROMPT,
+                user=prompt,
+                max_tokens=96,
+                temperature=0.0,
+                stage="routing",
+            ).strip()
+            break
+        except SearchReaderError as exc:
+            last_exc = exc
+        finally:
+            client.session.close()
+    else:
+        assert last_exc is not None
+        raise last_exc
     # Parsing validates the model output only; it does not classify the question.
     return _parse_decision_output(output)
 

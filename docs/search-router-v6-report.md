@@ -45,11 +45,11 @@
 
 ## 部署
 
-已将 rwkv-8222 的分类服务更新为 `rwkv7-g1j-1.5b-search-router-state-v6r2`，只使用物理 GPU 3。state：`/home/chase/apps/rwkv-search-reader/runs/router-state-v6r2/best-state.pth`。
+已将推理服务器的分类服务更新为 `rwkv7-g1j-1.5b-search-router-state-v6r2`，只使用物理 GPU 3。state：`runs/router-state-v6r2/best-state.pth`。
 
 SHA256：`0941c9b978f91f5e4a1f984d21b94a059d7e5854e7079cbd380d04844a1e0c57`。
 
-原配置及启动脚本备份：`/home/chase/apps/rwkv-search-reader/data/before-router-v6r2-20260915-130651/`，旧 v5 权重保留。回滚时先确认没有运行中任务，停止 supervisor，恢复备份的 `.env.server` 与 `launch_router_state.sh` 至原位置，再启动 supervisor。不得把仅恢复文件当成已完成回滚，需检查分类模型标识和实际请求。
+原配置及启动脚本备份：`data/before-router-v6r2-20260915-130651/`，旧 v5 权重保留。回滚时先确认没有运行中任务，停止 supervisor，恢复备份的 `.env.server` 与 `launch_router_state.sh` 至原位置，再启动 supervisor。不得把仅恢复文件当成已完成回滚，需检查分类模型标识和实际请求。
 
 接口请求、响应、API Key 与公网入口保持兼容；未配置开机自启，服务独立运行于服务器，个人电脑关机不影响。部署记录：`runs/router-state-v6r2/deployment.json`。公网复测与候选一致：覆盖题 292/300、对比题 8/8，均无调用失败。记录为 `evals/results/search_router_coverage_v1_state_v6r2_public.json` 与 `evals/results/document_comparison_v1_state_v6r2_public.json`。公网判断平均耗时分别约 0.250 和 0.266 秒，仅为本次测量。
 
