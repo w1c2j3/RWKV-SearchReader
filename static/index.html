@@ -3,248 +3,373 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#faf9f6" />
-    <title>寻答</title>
+    <meta name="theme-color" content="#f9f9f7" />
+    <title>RWKV SearchReader</title>
     <style>
       :root {
         color-scheme: light;
-        font-family: Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+        font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
         font-synthesis: none;
-        --ink: #252525;
-        --muted: #656561;
-        --faint: #676762;
-        --paper: #faf9f6;
+        --ink: #181a18;
+        --ink-2: #353835;
+        --muted: #5d615d;
+        --faint: #676b66;
+        --paper: #f9f9f7;
+        --sidebar-bg: #f2f2ee;
         --card: #ffffff;
-        --line: #deddd7;
-        --soft-line: #eae8e1;
-        --forest: #132321;
-        --forest-2: #30322f;
-        --mint: #63756a;
-        --mint-soft: #e4f0ed;
-        --shadow: 0 18px 55px rgb(31 42 39 / 9%);
+        --line: #e4e4dd;
+        --soft-line: #ecebe4;
+        --accent: #174d3e;
+        --accent-hover: #123e32;
+        --accent-soft: #e7f1ed;
+        --accent-border: #c5dbd3;
+        --warn: #b26b1d;
+        --danger: #b44336;
+        --shadow-sm: 0 2px 10px rgb(20 26 22 / 4%);
+        --shadow-md: 0 10px 34px rgb(20 26 22 / 6%);
       }
 
       * { box-sizing: border-box; }
       [hidden] { display: none !important; }
       html, body { height: 100%; }
-      body { margin: 0; overflow: hidden; background: var(--paper); color: var(--ink); }
-      button, textarea { font: inherit; }
+      body { margin: 0; overflow: hidden; background: var(--paper); color: var(--ink); -webkit-font-smoothing: antialiased; }
+      button, textarea, input { font: inherit; }
       button { cursor: pointer; }
 
-      .app { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: 100dvh; transition: grid-template-columns .2s ease; }
-      .sidebar { position: relative; z-index: 20; display: flex; min-width: 0; flex-direction: column; padding: 28px 16px 18px; overflow: hidden; background: #f0efeb; color: var(--ink); border-right: 1px solid #e8e7e2; }
-      .brand { display: flex; align-items: center; gap: 10px; padding: 0 10px 30px; }
-      .brand-mark, .assistant-avatar { display: grid; place-items: center; flex: 0 0 auto; width: 34px; height: 34px; border-radius: 11px; background: #e4e8e0; color: #53644f; font-family: Georgia, "Songti SC", serif; font-size: 18px; font-weight: 600; }
-      .brand-copy strong { display: block; font-size: 16px; letter-spacing: .08em; }
-      .brand-copy span { display: block; margin-top: 4px; color: #7c7c76; font-size: 10px; letter-spacing: .08em; }
-      .new-chat { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid #ddded6; border-radius: 12px; background: #fafaf7; color: var(--ink); text-align: left; font-size: 13px; transition: background .18s ease; }
-      .new-chat:hover { background: #e5e8df; }
-      .new-chat .plus { font-size: 22px; font-weight: 300; line-height: 1; }
-      .history-heading { display: flex; align-items: center; justify-content: space-between; margin: 24px 8px 10px; }
-      .history-heading span:first-child { color: #7a7b75; font-size: 11px; font-weight: 500; }
-      .history-heading span:last-child { color: #82837d; font-size: 11px; }
-      .history-list { min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #39514c transparent; }
-      .history-empty { padding: 16px 10px; color: #82837d; font-size: 12px; line-height: 1.8; }
-      .history-item { display: block; width: 100%; margin: 3px 0; padding: 12px; overflow: hidden; border: 0; border-radius: 10px; background: transparent; color: #484b44; text-align: left; transition: background .15s ease; }
-      .history-item:hover, .history-item.active { background: #e4e5dd; }
+      .app { display: grid; grid-template-columns: 264px minmax(0, 1fr); height: 100dvh; transition: grid-template-columns .2s ease; }
+
+      /* Sidebar */
+      .sidebar {
+        position: relative; z-index: 20; display: flex; min-width: 0; flex-direction: column;
+        padding: 22px 14px 16px; overflow: hidden;
+        background: var(--sidebar-bg); color: var(--ink); border-right: 1px solid var(--line);
+      }
+      .brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 22px; }
+      .brand-mark, .assistant-avatar {
+        display: grid; place-items: center; flex: 0 0 auto;
+        width: 32px; height: 32px; border-radius: 10px;
+        background: var(--accent); color: #f6faf8;
+        box-shadow: 0 2px 8px rgb(23 77 62 / 18%);
+      }
+      .brand-mark svg, .assistant-avatar svg { width: 17px; height: 17px; }
+      .brand-copy { min-width: 0; }
+      .brand-copy strong { display: block; font-size: 14.5px; font-weight: 680; letter-spacing: -.015em; color: var(--ink); }
+      .brand-copy span { display: block; margin-top: 2px; color: var(--faint); font-size: 10px; font-weight: 550; letter-spacing: .06em; text-transform: uppercase; }
+
+      .new-chat {
+        display: flex; align-items: center; gap: 9px; width: 100%; min-height: 40px; padding: 0 12px;
+        border: 1px solid var(--line); border-radius: 11px; background: var(--card);
+        color: var(--ink); text-align: left; font-size: 13px; font-weight: 520;
+        box-shadow: 0 1px 2px rgb(20 26 22 / 3%); transition: background .16s ease, border-color .16s ease;
+      }
+      .new-chat:hover { border-color: #cfd2ca; background: #fbfbf9; }
+      .new-chat svg { width: 15px; height: 15px; color: var(--accent); flex-shrink: 0; }
+
+      .sidebar-search {
+        width: 100%; margin-top: 12px; padding: 8.5px 11px;
+        border: 1px solid transparent; border-radius: 9px;
+        background: #e9e9e3; color: var(--ink); font-size: 12px;
+        transition: background .15s ease, border-color .15s ease;
+      }
+      .sidebar-search:focus { outline: none; background: var(--card); border-color: var(--accent-border); }
+      .sidebar-search::placeholder { color: #71756f; }
+
+      .history-heading { display: flex; align-items: center; justify-content: space-between; margin: 20px 8px 8px; }
+      .history-heading span:first-child { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .02em; }
+      .history-heading span:last-child { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+      .history-list { min-height: 0; flex: 1; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #c8cbc4 transparent; }
+      .history-empty { padding: 14px 8px; color: var(--faint); font-size: 12px; line-height: 1.75; }
+      .history-item {
+        display: block; width: 100%; margin: 2px 0; padding: 10px 11px; overflow: hidden;
+        border: 1px solid transparent; border-radius: 10px; background: transparent;
+        color: var(--ink-2); text-align: left; transition: background .14s ease, border-color .14s ease;
+      }
+      .history-item:hover { background: #e8e8e1; }
+      .history-item.active { background: var(--card); border-color: var(--line); box-shadow: 0 1px 3px rgb(20 26 22 / 4%); }
       .history-item:disabled { cursor: wait; opacity: .72; }
-      .history-item.loading .history-time { display: block; margin-top: 5px; color: #7a7f73; font-size: 10px; }
-      .history-item.error .history-time { color: #a94438; }
-      .history-question { display: block; overflow: hidden; font-size: 12px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
-      .history-time { display: block; margin-top: 4px; color: #718a84; font-size: 10px; }
-      .storage-card { margin-top: auto; padding: 20px 10px 0; border-top: 1px solid #dedfd7; }
-      .storage-title { display: flex; align-items: center; gap: 9px; color: #656b5e; font-size: 12px; }
-      .storage-dot { width: 7px; height: 7px; border-radius: 50%; background: #72c7a4; box-shadow: 0 0 0 4px rgb(114 199 164 / 10%); }
-      .storage-copy { margin: 7px 0 0 16px; color: #85877f; font-size: 11px; line-height: 1.5; }
+      .history-item.loading .history-time { color: var(--muted); }
+      .history-item.error .history-time { color: var(--danger); }
+      .history-question { display: block; overflow: hidden; font-size: 12.5px; font-weight: 500; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+      .history-time { display: block; margin-top: 3px; color: var(--faint); font-size: 10.5px; }
+
+      .storage-card { margin-top: 12px; padding: 14px 8px 0; border-top: 1px solid var(--line); }
+      .storage-title { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11.5px; font-weight: 520; }
+      .storage-dot { width: 6px; height: 6px; border-radius: 50%; background: #2d8a68; box-shadow: 0 0 0 3px rgb(45 138 104 / 14%); }
+      .storage-copy { margin: 5px 0 0 14px; color: var(--faint); font-size: 11px; line-height: 1.5; }
       .scrim { display: none; }
 
+      /* Main area */
       .chat { position: relative; display: flex; min-width: 0; height: 100dvh; flex-direction: column; overflow: hidden; background: var(--paper); }
-      .topbar { z-index: 5; display: flex; align-items: center; gap: 10px; min-height: 76px; padding: 0 28px; background: rgb(250 249 246 / 85%); backdrop-filter: blur(18px); }
-      .menu-button { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border: 0; border-radius: 9px; background: transparent; color: #74756e; }
+      .topbar {
+        z-index: 5; display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 0 24px;
+        background: rgb(249 249 247 / 86%); backdrop-filter: blur(16px); border-bottom: 1px solid rgb(228 228 221 / 55%);
+      }
+      .chat:has(.welcome:not([hidden])) .topbar { border-bottom-color: transparent; background: transparent; backdrop-filter: none; }
+      .menu-button {
+        display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0;
+        border: 0; border-radius: 9px; background: transparent; color: var(--muted);
+        transition: background .15s ease, color .15s ease;
+      }
+      .menu-button:hover { background: #ecece6; color: var(--ink); }
       .topbar-copy { min-width: 0; }
-      .topbar-title { overflow: hidden; font-size: 14px; font-weight: 680; text-overflow: ellipsis; white-space: nowrap; }
-      .topbar-subtitle { display: none; }
-      .status-pill { display: flex; align-items: center; gap: 7px; padding: 7px 10px; color: var(--muted); font-size: 11px; white-space: nowrap; }
-      .status-pill.offline .status-dot { background: #c47762; box-shadow: 0 0 0 4px rgb(196 119 98 / 12%); }
-      .status-dot { width: 6px; height: 6px; border-radius: 50%; background: #46a27f; }
+      .topbar-title { overflow: hidden; font-size: 13.5px; font-weight: 600; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
+      .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+      .topbar-link {
+        display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px;
+        border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+        color: var(--ink-2); font-size: 11.5px; font-weight: 500; text-decoration: none; white-space: nowrap;
+        transition: border-color .15s ease, color .15s ease, background .15s ease;
+      }
+      .topbar-link:hover { border-color: var(--accent-border); color: var(--accent); background: #f4f9f7; }
+      .topbar-link svg { width: 13px; height: 13px; opacity: .78; }
+
+      .status-pill {
+        display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+        border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+        color: var(--muted); font-size: 11.5px; font-weight: 500; white-space: nowrap;
+      }
+      .status-dot { width: 6px; height: 6px; border-radius: 50%; background: #2d8a68; }
+      .status-pill.ready .status-dot { background: #2d8a68; box-shadow: 0 0 0 3px rgb(45 138 104 / 15%); }
+      .status-pill.standby .status-dot { background: #c5842a; box-shadow: 0 0 0 3px rgb(197 132 42 / 15%); }
+      .status-pill.offline .status-dot { background: #c15040; box-shadow: 0 0 0 3px rgb(193 80 64 / 15%); }
+
       .messages { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; }
-      .conversation { width: min(780px, calc(100% - 64px)); min-height: 100%; margin: 0 auto; padding: 35px 0 36px; }
+      .conversation { width: min(760px, calc(100% - 56px)); min-height: 100%; margin: 0 auto; padding: 32px 0 32px; }
 
-      .welcome { display: grid; min-height: 0; place-content: center; text-align: center; padding: 32px 0; }
-      .welcome-eyebrow { color: #7a8473; font-size: 10px; font-weight: 600; letter-spacing: .24em; text-transform: uppercase; }
-      .welcome h1 { margin: 20px auto 0; font-family: "SF Pro Display", "PingFang SC", sans-serif; font-size: clamp(30px, 3.6vw, 46px); font-weight: 500; letter-spacing: -.045em; line-height: 1.35; }
-      .welcome p { margin: 16px 0 0; color: var(--muted); font-size: 14px; line-height: 1.8; }
-      .suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; margin: 28px auto 0; }
-      .suggestion { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 9px 14px; border: 1px solid #e4e3dd; border-radius: 999px; background: transparent; color: #676b60; font-size: 12px; text-align: left; transition: .18s ease; }
-      .suggestion::after { content: none; }
-      .suggestion:hover { border-color: #c4c9bb; background: #f0f2eb; transform: translateY(-2px); }
+      /* Welcome hero */
+      .welcome { display: grid; min-height: 0; place-content: center; text-align: center; padding: 24px 0 20px; }
+      .welcome-symbol {
+        display: grid; place-items: center; width: 52px; height: 52px; margin: 0 auto 18px;
+        border: 1px solid var(--accent-border); border-radius: 16px;
+        background: linear-gradient(155deg, #eef6f2, #ffffff); color: var(--accent);
+        box-shadow: 0 8px 24px rgb(23 77 62 / 9%);
+      }
+      .welcome-symbol svg { width: 26px; height: 26px; }
+      .welcome-eyebrow {
+        display: inline-flex; align-items: center; gap: 6px; margin: 0 auto; padding: 3px 10px;
+        border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+        color: var(--muted); font-size: 11px; font-weight: 560; letter-spacing: .03em;
+      }
+      .welcome h1 {
+        margin: 16px auto 0;
+        font-family: "SF Pro Display", Inter, "PingFang SC", sans-serif;
+        font-size: clamp(28px, 3.2vw, 38px); font-weight: 600; letter-spacing: -.03em; line-height: 1.28;
+        color: var(--ink);
+      }
+      .welcome p { margin: 12px auto 0; max-width: 480px; color: var(--muted); font-size: 14px; line-height: 1.75; }
+      .suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 26px auto 0; max-width: 660px; }
+      .suggestion {
+        display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 7px 14px;
+        border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+        color: var(--ink-2); font-size: 12.5px; font-weight: 480; text-align: left;
+        box-shadow: 0 1px 2px rgb(20 26 22 / 3%); transition: .16s ease;
+      }
+      .suggestion svg { width: 14px; height: 14px; color: var(--accent); opacity: .82; flex-shrink: 0; }
+      .suggestion:hover { border-color: var(--accent-border); background: #f3f9f6; color: var(--accent); transform: translateY(-1px); }
 
-      .message { display: flex; gap: 14px; margin-bottom: 30px; animation: rise .26s ease both; }
-      @keyframes rise { from { opacity: 0; transform: translateY(7px); } }
+      /* Messages */
+      .message { display: flex; gap: 14px; margin-bottom: 28px; animation: rise .22s ease both; }
+      @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
       .message.user { justify-content: flex-end; }
-      .user-bubble { max-width: min(85%, 640px); padding: 13px 20px; border-radius: 23px; background: #eeeee8; color: var(--ink); font-size: 15px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
-      .assistant-avatar { width: 30px; height: 30px; margin-top: 2px; border-radius: 10px; font-size: 12px; box-shadow: none; }
-      .assistant-body { min-width: 0; max-width: calc(100% - 44px); flex: 1; }
+      .user-bubble {
+        max-width: min(82%, 620px); padding: 12px 18px; border-radius: 20px 20px 6px 20px;
+        background: #ebebea; color: var(--ink); font-size: 14.5px; line-height: 1.72;
+        white-space: pre-wrap; overflow-wrap: anywhere;
+      }
+      .assistant-avatar { width: 28px; height: 28px; margin-top: 2px; border-radius: 9px; box-shadow: none; }
+      .assistant-avatar svg { width: 15px; height: 15px; }
+      .assistant-body { min-width: 0; max-width: calc(100% - 42px); flex: 1; }
 
-      .trace-card { margin-bottom: 18px; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: rgb(255 254 251 / 72%); box-shadow: 0 8px 26px rgb(38 52 48 / 4%); }
-      .trace-card summary { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 14px; list-style: none; cursor: pointer; user-select: none; }
+      /* Trace card */
+      .trace-card {
+        margin-bottom: 16px; overflow: hidden;
+        border: 1px solid var(--line); border-radius: 14px; background: var(--card);
+        box-shadow: var(--shadow-sm);
+      }
+      .trace-card summary { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px; list-style: none; cursor: pointer; user-select: none; }
       .trace-card summary::-webkit-details-marker { display: none; }
-      .trace-state { display: grid; place-items: center; flex: 0 0 auto; width: 22px; height: 22px; border-radius: 50%; background: var(--mint-soft); color: var(--mint); font-size: 11px; }
-      .trace-card.running .trace-state::before { width: 10px; height: 10px; border: 2px solid #9fc8c0; border-top-color: var(--mint); border-radius: 50%; content: ""; animation: spin .8s linear infinite; }
-      .trace-card.done .trace-state::before { content: "✓"; font-weight: 800; }
-      .trace-card.failed .trace-state { background: #f8e9e4; color: #ae5c46; }
-      .trace-card.failed .trace-state::before { content: "!"; font-weight: 800; }
+      .trace-state {
+        display: grid; place-items: center; flex: 0 0 auto; width: 20px; height: 20px;
+        border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: 11px;
+      }
+      .trace-card.running .trace-state::before {
+        width: 10px; height: 10px; border: 2px solid #b5d5c9; border-top-color: var(--accent);
+        border-radius: 50%; content: ""; animation: spin .75s linear infinite;
+      }
+      .trace-card.done .trace-state::before { content: "✓"; font-weight: 750; }
+      .trace-card.failed .trace-state { background: #fbeae7; color: var(--danger); }
+      .trace-card.failed .trace-state::before { content: "!"; font-weight: 750; }
       @keyframes spin { to { transform: rotate(360deg); } }
       .trace-heading { min-width: 0; flex: 1; }
-      .trace-title { display: block; color: #34413e; font-size: 12px; font-weight: 680; }
-      .trace-summary { display: block; margin-top: 2px; overflow: hidden; color: var(--faint); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-      .trace-chevron { color: #9ca6a3; font-size: 12px; transition: transform .18s ease; }
+      .trace-title { display: block; color: var(--ink); font-size: 12.5px; font-weight: 600; }
+      .trace-summary { display: block; margin-top: 1px; overflow: hidden; color: var(--faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+      .trace-chevron { color: var(--faint); font-size: 12px; transition: transform .18s ease; }
       .trace-card[open] .trace-chevron { transform: rotate(180deg); }
-      .trace-body { padding: 4px 14px 14px 46px; border-top: 1px solid var(--soft-line); }
-      .trace-progress { height: 3px; margin: 9px 0 13px; overflow: hidden; border-radius: 999px; background: #e8e8e2; }
-      .trace-progress span { display: block; width: 4%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--mint), #65a597); transition: width .35s ease; }
-      .trace-list { max-height: min(58vh, 520px); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
-      .trace-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 9px 0 9px 17px; color: #5e6b68; font-size: 11px; line-height: 1.5; }
-      .trace-row::before { position: absolute; top: 12px; left: 1px; width: 6px; height: 6px; border-radius: 50%; background: #a9b9b5; content: ""; }
-      .trace-row.done::before { background: var(--mint); }
-      .trace-row.failed::before { background: #bf624d; }
+      .trace-body { padding: 4px 14px 14px 44px; border-top: 1px solid var(--soft-line); }
+      .trace-progress { height: 2.5px; margin: 8px 0 12px; overflow: hidden; border-radius: 999px; background: #ecece6; }
+      .trace-progress span { display: block; width: 4%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), #349174); transition: width .35s ease; }
+      .trace-list { max-height: min(56vh, 480px); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+      .trace-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 7px 0 7px 16px; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+      .trace-row::before { position: absolute; top: 12px; left: 1px; width: 5.5px; height: 5.5px; border-radius: 50%; background: #b5bfb9; content: ""; }
+      .trace-row.done::before { background: var(--accent); }
+      .trace-row.failed::before { background: var(--danger); }
       .trace-row-copy { min-width: 0; }
-      .trace-row-title { display: block; color: #46524f; }
-      .trace-row-note { display: block; margin-top: 3px; color: var(--faint); white-space: normal; overflow-wrap: anywhere; }
-      .trace-time { color: #6c7371; font-variant-numeric: tabular-nums; white-space: nowrap; }
-      .trace-extra { display: grid; gap: 6px; margin-top: 8px; }
+      .trace-row-title { display: block; color: var(--ink-2); font-weight: 500; }
+      .trace-row-note { display: block; margin-top: 2px; color: var(--faint); white-space: normal; overflow-wrap: anywhere; }
+      .trace-time { color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .trace-extra { display: grid; gap: 6px; margin-top: 7px; }
       .trace-query-list { display: flex; flex-wrap: wrap; gap: 5px; }
-      .trace-query { max-width: 100%; padding: 4px 7px; border-radius: 7px; background: #eef4f1; color: #58706a; font-size: 10px; overflow-wrap: anywhere; }
-      .trace-query::before { margin-right: 4px; color: #83a098; content: "查找"; font-size: 8px; font-weight: 750; letter-spacing: .08em; }
+      .trace-query { max-width: 100%; padding: 3px 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 10.5px; overflow-wrap: anywhere; }
+      .trace-query::before { margin-right: 4px; opacity: .72; content: "检索"; font-size: 9px; font-weight: 700; }
       .trace-source-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
-      .trace-source { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px; min-width: 0; padding: 7px 8px; border: 1px solid var(--soft-line); border-radius: 9px; background: rgb(255 255 255 / 48%); color: #5c6865; text-decoration: none; }
-      .trace-source:hover { border-color: #c8d3cf; background: #fff; }
-      .trace-source-id { color: var(--mint); font-size: 9px; font-weight: 760; }
+      .trace-source { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px; min-width: 0; padding: 7px 8px; border: 1px solid var(--soft-line); border-radius: 8px; background: #fafaf8; color: var(--ink-2); text-decoration: none; }
+      .trace-source:hover { border-color: var(--accent-border); background: var(--card); }
+      .trace-source-id { color: var(--accent); font-size: 9.5px; font-weight: 700; }
       .trace-source-copy { min-width: 0; }
-      .trace-source-title { display: -webkit-box; overflow: hidden; color: #52605d; font-size: 10px; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-      .trace-source-meta { display: block; margin-top: 2px; overflow: hidden; color: #6b7370; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-      .assistant-answer { color: #30312d; font-size: 15px; line-height: 1.9; overflow-wrap: anywhere; }
+      .trace-source-title { display: -webkit-box; overflow: hidden; color: var(--ink-2); font-size: 10.5px; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+      .trace-source-meta { display: block; margin-top: 2px; overflow: hidden; color: var(--faint); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
+      .trace-thinking { margin: 8px 0 2px; padding: 9px 12px; max-height: 160px; overflow-y: auto; border-left: 2px solid var(--accent-border); border-radius: 0 8px 8px 0; background: #f4f6f4; color: var(--muted); font-family: inherit; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+
+      /* Answer body */
+      .assistant-answer { color: var(--ink); font-size: 15px; line-height: 1.85; overflow-wrap: anywhere; }
       .assistant-answer p { margin: 0 0 10px; white-space: pre-wrap; }
       .assistant-answer p:last-child { margin-bottom: 0; }
-      .assistant-answer ul, .assistant-answer ol { margin: 5px 0 12px; padding-left: 24px; }
+      .assistant-answer ul, .assistant-answer ol { margin: 6px 0 12px; padding-left: 22px; }
       .assistant-answer li { margin: 4px 0; }
-      .assistant-answer h1, .assistant-answer h2, .assistant-answer h3 { margin: 14px 0 7px; line-height: 1.45; }
-      .assistant-answer h1 { font-size: 20px; } .assistant-answer h2 { font-size: 18px; } .assistant-answer h3 { font-size: 16px; }
-      .assistant-answer code { padding: 2px 5px; border-radius: 5px; background: #e9eeeb; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .9em; }
-      .assistant-answer pre { margin: 10px 0 14px; padding: 13px 15px; overflow-x: auto; border-radius: 12px; background: #18211f; color: #e7efec; line-height: 1.55; white-space: pre; }
+      .assistant-answer h1, .assistant-answer h2, .assistant-answer h3 { margin: 16px 0 8px; line-height: 1.4; color: var(--ink); }
+      .assistant-answer h1 { font-size: 19px; } .assistant-answer h2 { font-size: 17px; } .assistant-answer h3 { font-size: 15.5px; }
+      .assistant-answer code { padding: 2px 5px; border-radius: 5px; background: #ecefe9; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .88em; }
+      .assistant-answer pre { margin: 10px 0 14px; padding: 14px 16px; overflow-x: auto; border-radius: 12px; background: #171c1a; color: #e8f0ec; line-height: 1.55; white-space: pre; }
       .assistant-answer pre code { padding: 0; background: transparent; color: inherit; }
-      .assistant-answer blockquote { margin: 8px 0 12px; padding: 4px 12px; border-left: 3px solid var(--soft-line); color: var(--muted); }
+      .assistant-answer blockquote { margin: 8px 0 12px; padding: 4px 12px; border-left: 3px solid var(--accent-border); color: var(--muted); }
       .assistant-answer .table-wrap { width: 100%; overflow-x: auto; margin: 10px 0 14px; }
       .assistant-answer table { width: 100%; margin: 0; border-collapse: collapse; font-size: 13.5px; line-height: 1.6; }
       .assistant-answer th, .assistant-answer td { padding: 8px 11px; border: 1px solid var(--soft-line); text-align: left; vertical-align: top; }
-      .assistant-answer th { background: #f2f4ef; color: #34413e; font-weight: 650; }
-      .answer-citation { margin: 0 2px; color: var(--mint); font-size: .88em; text-decoration: underline; text-underline-offset: 2px; }
-      .answer-citation-pill { display: inline-flex; align-items: center; margin: 0 2px; padding: 1px 6px; border: 1px solid #cdd8d3; border-radius: 6px; background: #eef5f2; color: var(--mint); font-size: .78em; font-weight: 650; line-height: 1.45; text-decoration: none; cursor: pointer; vertical-align: baseline; transition: background .15s ease, color .15s ease, border-color .15s ease; }
-      .answer-citation-pill:hover { border-color: var(--mint); background: var(--mint); color: #fff; }
+      .assistant-answer th { background: #f3f5f1; color: var(--ink); font-weight: 600; }
+
+      .answer-citation { margin: 0 2px; color: var(--accent); font-size: .9em; text-decoration: underline; text-underline-offset: 2px; }
+      .answer-citation-pill {
+        display: inline-flex; align-items: center; margin: 0 2px; padding: 1px 6px;
+        border: 1px solid var(--accent-border); border-radius: 6px; background: var(--accent-soft);
+        color: var(--accent); font-size: .76em; font-weight: 650; line-height: 1.45;
+        text-decoration: none; cursor: pointer; vertical-align: baseline; transition: .15s ease;
+      }
+      .answer-citation-pill:hover { border-color: var(--accent); background: var(--accent); color: #fff; }
       .answer-label-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-      .answer-label { margin-bottom: 0; color: var(--mint); font-size: 10px; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
+      .answer-label { margin-bottom: 0; color: var(--accent); font-size: 11px; font-weight: 680; letter-spacing: .06em; }
       .live-stream-wrap .answer-label { margin-bottom: 8px; }
-      .mode-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid #d4dfd9; border-radius: 999px; background: #edf4f1; color: #47685c; font-size: 10.5px; font-weight: 600; letter-spacing: .01em; line-height: 1.5; }
-      .mode-badge::before { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .75; content: ""; }
-      .mode-badge.direct { border-color: #d6e2d5; background: #eff5ee; color: #446a49; }
-      .mode-badge.document { border-color: #d3dce5; background: #eef3f8; color: #476078; }
-      .mode-badge.clarify { border-color: #e6d7bd; background: #f8f2e6; color: #8c662e; }
-      .mode-badge.web { border-color: #cde0da; background: #e7f3ef; color: #36685b; }
-      .runtime-badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid #e2e3dc; border-radius: 999px; background: #f3f3ee; color: #676c62; font-size: 10.5px; white-space: nowrap; }
-      .runtime-badge[hidden] { display: none; }
-      @media (max-width: 780px) { .runtime-badge { display: none; } }
+
+      .mode-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: #f3f5f3; color: var(--ink-2); font-size: 10.5px; font-weight: 560; line-height: 1.5; }
+      .mode-badge::before { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .78; content: ""; }
+      .mode-badge.direct { border-color: #cfe0d2; background: #eef6ef; color: #2b6638; }
+      .mode-badge.document { border-color: #cdd9e6; background: #eef4fa; color: #2f577a; }
+      .mode-badge.clarify { border-color: #e6d5b8; background: #fbf4e7; color: #8c5d1f; }
+      .mode-badge.web { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+
+      /* Source cards */
       .source-details { margin-top: 16px; }
-      .source-details > summary { display: inline-flex; align-items: center; gap: 6px; width: fit-content; padding: 4px 0; list-style: none; color: var(--muted); font-size: 11.5px; font-weight: 560; cursor: pointer; user-select: none; }
+      .source-details > summary { display: inline-flex; align-items: center; gap: 6px; width: fit-content; padding: 4px 0; list-style: none; color: var(--muted); font-size: 12px; font-weight: 560; cursor: pointer; user-select: none; }
       .source-details > summary::-webkit-details-marker { display: none; }
       .source-details > summary::before { content: "▸"; font-size: 11px; transition: transform .16s ease; }
       .source-details[open] > summary::before { transform: rotate(90deg); }
-      .source-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
-      .source-card { min-width: 0; border: 1px solid var(--soft-line); border-radius: 11px; background: rgb(255 255 255 / 68%); overflow: hidden; transition: border-color .18s ease, box-shadow .18s ease, background .18s ease; }
-      .source-card:hover { border-color: #c8d3cf; background: var(--card); }
-      .source-card[open] { grid-column: 1 / -1; border-color: #b8c8c2; background: var(--card); box-shadow: 0 6px 20px rgb(31 42 39 / 6%); }
-      .source-card.flash { border-color: var(--mint); box-shadow: 0 0 0 3px rgb(99 117 106 / 26%); }
-      .source-card > summary { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 9px 11px; list-style: none; color: #4b5754; font-size: 11px; cursor: pointer; user-select: none; }
+      .source-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 9px; }
+      .source-card { min-width: 0; border: 1px solid var(--line); border-radius: 11px; background: var(--card); overflow: hidden; transition: border-color .18s ease, box-shadow .18s ease; }
+      .source-card:hover { border-color: var(--accent-border); }
+      .source-card[open] { grid-column: 1 / -1; border-color: var(--accent-border); box-shadow: var(--shadow-sm); }
+      .source-card.flash { border-color: var(--accent); box-shadow: 0 0 0 3px rgb(23 77 62 / 20%); }
+      .source-card > summary { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 9px 11px; list-style: none; color: var(--ink-2); font-size: 11.5px; cursor: pointer; user-select: none; }
       .source-card > summary::-webkit-details-marker { display: none; }
       .source-head-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
-      .source-number { display: grid; place-items: center; flex: 0 0 auto; width: 22px; height: 22px; border-radius: 7px; background: var(--mint-soft); color: var(--mint); font-size: 9.5px; font-weight: 760; }
-      .source-name { overflow: hidden; color: #374340; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+      .source-number { display: grid; place-items: center; flex: 0 0 auto; width: 22px; height: 22px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 9.5px; font-weight: 700; }
+      .source-name { overflow: hidden; color: var(--ink); font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
       .source-card[open] .source-name { white-space: normal; }
-      .source-submeta { overflow: hidden; color: #8c9693; font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
-      .source-ext-link { flex: 0 0 auto; padding: 3px 7px; border: 1px solid #d5dfdc; border-radius: 6px; background: #f4f7f5; color: var(--mint); font-size: 10px; text-decoration: none; white-space: nowrap; }
-      .source-ext-link:hover { border-color: var(--mint); background: var(--mint); color: #fff; }
-      .source-chevron { flex: 0 0 auto; color: #9aa5a1; font-size: 11px; transition: transform .16s ease; }
+      .source-submeta { overflow: hidden; color: var(--faint); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+      .source-ext-link { flex: 0 0 auto; padding: 3px 7px; border: 1px solid var(--accent-border); border-radius: 6px; background: #f4faf7; color: var(--accent); font-size: 10.5px; text-decoration: none; white-space: nowrap; }
+      .source-ext-link:hover { border-color: var(--accent); background: var(--accent); color: #fff; }
+      .source-chevron { flex: 0 0 auto; color: var(--faint); font-size: 11px; transition: transform .16s ease; }
       .source-card[open] .source-chevron { transform: rotate(180deg); }
-      .source-excerpt { max-height: 240px; padding: 10px 13px 12px; overflow-y: auto; border-top: 1px solid var(--soft-line); background: #fafaf7; color: #3b423f; font-size: 12.5px; line-height: 1.68; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .source-excerpt { max-height: 240px; padding: 10px 13px 12px; overflow-y: auto; border-top: 1px solid var(--soft-line); background: #fafaf8; color: var(--ink-2); font-size: 12.5px; line-height: 1.68; white-space: pre-wrap; overflow-wrap: anywhere; }
       .trace-source-btn { width: 100%; border: 1px solid var(--soft-line); text-align: left; cursor: pointer; }
-      .message-meta { margin-top: 12px; color: var(--faint); font-size: 10px; }
+      .message-meta { display: flex; gap: 12px; align-items: center; margin-top: 12px; color: var(--faint); font-size: 11px; }
+      .copy-answer { padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--muted); font-size: 11px; transition: .15s ease; }
+      .copy-answer:hover { border-color: var(--accent-border); color: var(--accent); }
 
-      .composer-wrap { position: relative; flex-shrink: 0; z-index: 7; padding: 12px 32px max(18px, env(safe-area-inset-bottom)); background: var(--paper); }
-      .composer { position: relative; width: min(780px, 100%); margin: 0 auto; }
-      .attachment-tray { display: flex; flex-wrap: wrap; gap: 7px; min-height: 0; margin: 0 10px 8px; }
+      /* Composer */
+      .composer-wrap { position: relative; flex-shrink: 0; z-index: 7; padding: 10px 28px max(16px, env(safe-area-inset-bottom)); background: var(--paper); }
+      .composer { position: relative; width: min(760px, 100%); margin: 0 auto; }
+      .attachment-tray { display: flex; flex-wrap: wrap; gap: 7px; min-height: 0; margin: 0 6px 8px; }
       .attachment-tray:empty { display: none; }
-      .attachment-chip { display: flex; align-items: center; gap: 7px; max-width: min(360px, 90%); padding: 7px 10px; border: 1px solid #cfd9d5; border-radius: 11px; background: #edf4f1; color: #42524e; font-size: 10px; }
-      .attachment-icon { display: grid; place-items: center; flex: 0 0 auto; width: 22px; height: 22px; border-radius: 7px; background: var(--mint); color: white; font-size: 8px; font-weight: 800; }
-      .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .attachment-meta { flex: 0 0 auto; color: #80908c; }
-      .attachment-chip.notice { border-color: #cfd9d5; background: #edf4f1; color: #58706a; }
-      .attachment-chip.error { border-color: #e2c8c0; background: #f8ece8; color: #9b5948; }
-      .composer-box { position: relative; padding: 16px 18px 54px; border: 1px solid #dfdfd7; border-radius: 26px; background: var(--card); box-shadow: 0 4px 24px rgb(40 42 30 / 5%); transition: border-color .18s ease, box-shadow .18s ease; }
-      .composer-box:focus-within { border-color: #afb9a5; box-shadow: 0 4px 28px rgb(60 75 40 / 8%); }
-      .composer textarea { display: block; width: 100%; min-height: 30px; max-height: 180px; padding: 0; resize: none; overflow-y: auto; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 16px; line-height: 1.7; }
-      .composer textarea::placeholder { color: #9ca4a2; }
-      .attach { position: absolute; bottom: 10px; left: 12px; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 50%; background: transparent; color: #75796e; font-size: 24px; transition: .18s ease; }
-      .attach:hover:not(:disabled) { background: var(--mint-soft); color: var(--mint); }
-      .attach:disabled { cursor: default; opacity: .38; }
-      .send { position: absolute; right: 12px; bottom: 10px; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 50%; background: var(--forest-2); color: white; font-size: 21px; transition: .18s ease; }
-      .send:hover:not(:disabled) { transform: translateY(-1px); background: var(--mint); }
-      .send:disabled { cursor: default; opacity: .34; }
-      .composer-hint { margin: 12px 0 0; color: #676962; font-size: 10px; text-align: center; }
+      .attachment-chip { display: flex; align-items: center; gap: 7px; max-width: min(360px, 90%); padding: 6px 10px; border: 1px solid var(--accent-border); border-radius: 10px; background: var(--accent-soft); color: var(--ink-2); font-size: 11px; }
+      .attachment-icon { display: grid; place-items: center; flex: 0 0 auto; width: 22px; height: 22px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 8.5px; font-weight: 750; }
+      .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 520; }
+      .attachment-meta { flex: 0 0 auto; color: var(--muted); }
+      .attachment-chip.notice { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+      .attachment-chip.error { border-color: #e6c3bd; background: #fdf0ee; color: var(--danger); }
 
-      @media (max-width: 780px) {
-        .app { grid-template-columns: 1fr; }
-        .sidebar { position: fixed; top: 0; bottom: 0; left: 0; width: min(86vw, 310px); transform: translateX(-102%); transition: transform .22s ease; }
-        .sidebar.open { transform: translateX(0); }
-        .scrim { position: fixed; z-index: 15; display: block; inset: 0; border: 0; background: rgb(9 18 16 / 42%); opacity: 0; pointer-events: none; transition: opacity .22s ease; }
-        .scrim.open { opacity: 1; pointer-events: auto; }
-        .topbar { min-height: 60px; padding: 0 14px; }
-        .status-pill { display: none; }
-        .user-bubble { max-width: 90%; }
-        .source-grid { grid-template-columns: 1fr; }
-        .trace-source-list { grid-template-columns: 1fr; }
-        .trace-body { padding-left: 14px; }
+      .composer-box {
+        position: relative; padding: 15px 16px 50px;
+        border: 1px solid #dcdcd4; border-radius: 22px; background: var(--card);
+        box-shadow: var(--shadow-md); transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
+      }
+      .composer-box:focus-within { border-color: var(--accent-border); box-shadow: 0 0 0 3px rgb(23 77 62 / 9%), var(--shadow-md); }
+      .composer-box.drag-over { border-color: var(--accent); background: #f4faf7; box-shadow: 0 0 0 3px rgb(23 77 62 / 16%); }
+      .composer textarea { display: block; width: 100%; min-height: 28px; max-height: 180px; padding: 0 2px; resize: none; overflow-y: auto; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 15px; line-height: 1.65; }
+      .composer textarea::placeholder { color: #8c908b; }
+
+      .attach {
+        position: absolute; bottom: 10px; left: 11px; display: grid; place-items: center;
+        width: 34px; height: 34px; border: 0; border-radius: 10px; background: transparent;
+        color: var(--muted); transition: .15s ease;
+      }
+      .attach:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+      .attach:disabled { cursor: default; opacity: .35; }
+      .attach svg { width: 18px; height: 18px; }
+
+      .composer-context {
+        position: absolute; right: 56px; left: 52px; bottom: 18px;
+        overflow: hidden; color: var(--faint); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; pointer-events: none;
       }
 
-      button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid #718265; outline-offset: 4px; }
-      button:hover { -webkit-tap-highlight-color: transparent; }
-      .menu-button:hover { background: #eeeee8; }
-      .sidebar-search { width: 100%; margin-top: 16px; padding: 10px 12px; border: 1px solid transparent; border-radius: 9px; background: #e8e8e1; color: var(--ink); font: inherit; font-size: 12px; }
-      .sidebar-search::placeholder { color: #818479; }
-      .welcome-symbol { display: grid; place-items: center; width: 58px; height: 58px; margin: 0 auto 25px; border: 1px solid #dee4d5; border-radius: 19px; background: linear-gradient(145deg, #eef2e6, #f8f9f4); color: #7a8c66; box-shadow: 0 8px 28px #7e8d6410; }
-      .composer-context { position: absolute; right: 56px; left: 55px; bottom: 19px; overflow: hidden; color: #6b6f64; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+      .send {
+        position: absolute; right: 11px; bottom: 10px; display: grid; place-items: center;
+        width: 34px; height: 34px; border: 0; border-radius: 11px;
+        background: var(--accent); color: #fff; transition: .16s ease;
+      }
+      .send:hover:not(:disabled) { background: var(--accent-hover); transform: translateY(-1px); }
+      .send:disabled { cursor: default; background: #d9dad4; color: #f9f9f7; transform: none; }
+      .send svg { width: 16px; height: 16px; }
+
+      .composer-hint { margin: 10px 0 0; color: var(--faint); font-size: 11px; text-align: center; }
+
       .chat:has(.welcome:not([hidden])) .messages { flex: 0 1 auto; }
       .chat:has(.welcome:not([hidden])) { justify-content: center; }
       .chat:has(.welcome:not([hidden])) .topbar { position: absolute; top: 0; right: 0; left: 0; }
-      .chat:has(.welcome:not([hidden])) .conversation { padding-top: 76px; padding-bottom: 0; }
-      .chat:has(.welcome:not([hidden])) .composer-wrap { padding-bottom: 9vh; }
-      .message-meta { display: flex; gap: 12px; align-items: center; }
-      .copy-answer { padding: 5px 8px; border: 0; border-radius: 7px; background: transparent; color: #757b6d; font-size: 11px; }
-      .copy-answer:hover { background: #eeeee8; }
-      .trace-thinking { margin: 8px 0 4px; padding: 8px 10px; max-height: 150px; overflow-y: auto; border-left: 2px solid #d5dacd; border-radius: 0 8px 8px 0; background: rgba(240, 241, 236, 0.72); color: #5f6558; font-family: inherit; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+      .chat:has(.welcome:not([hidden])) .conversation { padding-top: 70px; padding-bottom: 0; }
+      .chat:has(.welcome:not([hidden])) .composer-wrap { padding-bottom: 8vh; }
+
+      button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+      button:hover { -webkit-tap-highlight-color: transparent; }
+
       @media (min-width: 781px) {
         .app.sidebar-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
-        .app.sidebar-collapsed .sidebar { padding: 0; visibility: hidden; }
+        .app.sidebar-collapsed .sidebar { padding: 0; visibility: hidden; border-right: 0; }
       }
       @media (max-width: 780px) {
-        .conversation { width: calc(100% - 32px); }
-        .welcome { padding: 28px 0 20px; min-height: 0; }
-        .welcome h1 { font-size: 30px; }
-        .welcome p { font-size: 12px; }
-        .welcome-symbol { margin-bottom: 18px; }
-        .suggestions { gap: 7px; margin-top: 22px; }
-        .suggestion { font-size: 11px; padding: 8px 10px; }
-        .suggestion:nth-child(n+4) { display: flex; }
-        .composer-wrap { padding-right: 16px; padding-left: 16px; }
-        .chat:has(.welcome:not([hidden])) .composer-wrap { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+        .app { grid-template-columns: 1fr; }
+        .sidebar { position: fixed; top: 0; bottom: 0; left: 0; width: min(86vw, 300px); transform: translateX(-102%); transition: transform .22s ease; }
+        .sidebar.open { transform: translateX(0); }
+        .scrim { position: fixed; z-index: 15; display: block; inset: 0; border: 0; background: rgb(14 20 17 / 38%); opacity: 0; pointer-events: none; transition: opacity .22s ease; }
+        .scrim.open { opacity: 1; pointer-events: auto; }
+        .topbar { min-height: 54px; padding: 0 14px; }
+        .status-pill { display: none; }
+        .conversation { width: calc(100% - 28px); }
+        .welcome h1 { font-size: 27px; }
+        .welcome p { font-size: 13px; }
+        .user-bubble { max-width: 90%; }
+        .source-grid, .trace-source-list { grid-template-columns: 1fr; }
+        .trace-body { padding-left: 14px; }
+        .composer-wrap { padding-right: 14px; padding-left: 14px; }
+        .chat:has(.welcome:not([hidden])) .composer-wrap { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
         .assistant-avatar { display: none; }
         .assistant-body { max-width: 100%; }
       }
@@ -261,46 +386,74 @@
   </head>
   <body>
     <div class="app">
-      <aside class="sidebar" id="sidebar" aria-label="历史记录">
+      <aside class="sidebar" id="sidebar" aria-label="历史对话">
         <div class="brand">
-          <span class="brand-mark">寻</span>
-          <div class="brand-copy"><strong>寻答</strong><span>RWKV SEARCH READER</span></div>
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/><path d="M11 8v6M8 11h6"/></svg>
+          </span>
+          <div class="brand-copy"><strong>SearchReader</strong><span>by RWKV</span></div>
         </div>
-        <button class="new-chat" id="new-chat" type="button"><span class="plus">＋</span><span>新对话</span></button>
-        <input class="sidebar-search" id="history-search" type="search" placeholder="搜索对话" aria-label="搜索历史对话" />
+        <button class="new-chat" id="new-chat" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <span>新对话</span>
+        </button>
+        <input class="sidebar-search" id="history-search" type="search" placeholder="搜索历史对话" aria-label="搜索历史对话" />
         <div class="history-heading"><span>最近对话</span><span id="history-count">0</span></div>
         <div class="history-list" id="history-list"><div class="history-empty">正在加载对话…</div></div>
         <div class="storage-card">
-          <div class="storage-title"><span class="storage-dot"></span><span>对话自动保存</span></div>
-          <p class="storage-copy">让每一次探索，都有迹可循。</p>
+          <div class="storage-title"><span class="storage-dot"></span><span>本地自动保存</span></div>
+          <p class="storage-copy">对话与上传文档仅保存在当前设备。</p>
         </div>
       </aside>
       <button class="scrim" id="scrim" type="button" aria-label="关闭侧栏"></button>
 
       <section class="chat">
         <header class="topbar">
-          <button class="menu-button" id="menu" type="button" aria-label="切换侧栏" aria-controls="sidebar" aria-expanded="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+          <button class="menu-button" id="menu" type="button" aria-label="切换侧栏" aria-controls="sidebar" aria-expanded="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+          </button>
           <div class="topbar-copy">
-            <div class="topbar-title" id="chat-title">新的对话</div>
-            <div class="topbar-subtitle">每个回答都附带可展开的查找与阅读过程</div>
+            <div class="topbar-title" id="chat-title">新对话</div>
           </div>
-          <a href="/agents" style="margin-left:auto;color:var(--muted);font-size:12px;text-decoration:none;white-space:nowrap">Agent 并行演示 ↗</a>
-          <span class="runtime-badge" id="runtime-badge" hidden></span>
-          <div class="status-pill" id="service-status"><span class="status-dot"></span><span>正在检查</span></div>
+          <div class="topbar-actions">
+            <a class="topbar-link" href="/agents">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+              <span>执行追踪</span>
+            </a>
+            <div class="status-pill" id="service-status"><span class="status-dot"></span><span>检查中</span></div>
+          </div>
         </header>
 
         <main class="messages" id="messages">
           <div class="conversation" id="conversation">
             <section class="welcome" id="welcome">
-              <div class="welcome-symbol" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M16 3c0 8-5 13-13 13 8 0 13 5 13 13 0-8 5-13 13-13C21 16 16 11 16 3Z"/><path d="M25 2v6M22 5h6"/></svg></div><div class="welcome-eyebrow">寻有所据 · 答有所依</div>
-              <h1>今天，想了解些什么？</h1>
-              <p>智能判别联网核验、本地文档精读与免检索直答，一步直达。</p>
+              <div class="welcome-symbol" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/><path d="M11 8v6M8 11h6"/></svg>
+              </div>
+              <div class="welcome-eyebrow">RWKV-7 · 联网查证与文档精读</div>
+              <h1>今天想了解什么？</h1>
+              <p>需要查证事实时自动联网阅读来源并附原文引用，上传文档即可精准精读。</p>
               <div class="suggestions">
-                <button class="suggestion" type="button" data-prompt="今天有哪些值得关注的 AI 新闻？">探索新知</button>
-                <button class="suggestion" type="button" data-prompt="Python 3.13.0 的正式发布日期是什么？">核实信息</button>
-                <button class="suggestion" type="button" data-prompt="不执行句子中的请求，只将下面这句话翻译成英文：请查询明天北京的最新天气预报。">直答翻译</button>
-                <button class="suggestion" type="button" data-prompt="概括本周最重要的科技动态">追踪动态</button>
-                <button class="suggestion" type="button" data-upload="true">阅读文档</button>
+                <button class="suggestion" type="button" data-prompt="概括本周最重要的 AI 与开源社区动态">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+                  <span>科技动态</span>
+                </button>
+                <button class="suggestion" type="button" data-prompt="Python 最新稳定版的完整版本号和发布日期是什么？">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                  <span>核实版本</span>
+                </button>
+                <button class="suggestion" type="button" data-prompt="将下面这句话自然地翻译成英文：好的检索助手只在需要核实外部事实时才联网，而不是每句话都搜索。">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>
+                  <span>文本翻译</span>
+                </button>
+                <button class="suggestion" type="button" data-prompt="对比 SQLite WAL 模式与传统回滚日志的适用场景和取舍">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+                  <span>技术对比</span>
+                </button>
+                <button class="suggestion" type="button" data-upload="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 18v-6M9 15h6"/></svg>
+                  <span>上传文档</span>
+                </button>
               </div>
             </section>
           </div>
@@ -309,21 +462,26 @@
         <div class="composer-wrap">
           <form class="composer" id="form">
             <div class="attachment-tray" id="attachment-tray"></div>
-            <div class="composer-box">
+            <div class="composer-box" id="composer-box">
               <input id="document-file" type="file" accept=".md,.markdown,.pdf,text/markdown,application/pdf" hidden />
-              <button class="attach" id="attach" type="button" aria-label="上传文档" title="上传 Markdown 或 PDF">＋</button>
-              <textarea id="question" required maxlength="8000" rows="1" aria-label="输入问题" placeholder="向寻答提问，或上传一份文档…"></textarea>
-              <span class="composer-context" id="composer-context">智能检索与直答</span>
-              <button class="send" id="submit" type="submit" aria-label="发送">↑</button>
+              <button class="attach" id="attach" type="button" aria-label="上传文档" title="上传 Markdown 或 PDF">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <textarea id="question" required maxlength="8000" rows="1" aria-label="输入问题" placeholder="输入问题，或拖入 Markdown / PDF 文档…"></textarea>
+              <span class="composer-context" id="composer-context">自动判断联网或直接回答 · 支持 MD / PDF</span>
+              <button class="send" id="submit" type="submit" aria-label="发送" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              </button>
             </div>
           </form>
-          <p class="composer-hint">内容由 AI 生成，请结合来源核实 · Shift + Enter 换行</p>
+          <p class="composer-hint">回答由模型生成，请结合原文来源核实 · Enter 发送 · Shift + Enter 换行</p>
         </div>
       </section>
     </div>
 
     <script>
       const form = document.querySelector('#form');
+      const composerBox = document.querySelector('#composer-box');
       const questionInput = document.querySelector('#question');
       const submit = document.querySelector('#submit');
       const attach = document.querySelector('#attach');
@@ -338,9 +496,9 @@
       const sidebar = document.querySelector('#sidebar');
       const scrim = document.querySelector('#scrim');
       const serviceStatus = document.querySelector('#service-status');
-      const runtimeBadge = document.querySelector('#runtime-badge');
       const composerContext = document.querySelector('#composer-context');
       let activeRuntimeInfo = null;
+
       const conversationStorageKey = 'rwkv-search-reader-session';
       const clientStorageKey = 'rwkv-search-reader-client';
       const pendingAnswerStorageKey = 'rwkv-search-reader-pending-answer';
@@ -392,6 +550,7 @@
           clearTimeout(timeout);
         }
       };
+
       let pending = false;
       let uploading = false;
       let activeController = null;
@@ -406,6 +565,9 @@
       let documentNotice = '';
       let detachedRecoveryKey = '';
 
+      const syncSubmitState = () => {
+        submit.disabled = pending || uploading || !questionInput.value.trim();
+      };
       const scrollToBottom = () => requestAnimationFrame(() => { messages.scrollTop = messages.scrollHeight; });
       const formatTime = (value) => {
         if (!value) return '';
@@ -415,21 +577,20 @@
       const resizeComposer = () => {
         questionInput.style.height = 'auto';
         questionInput.style.height = `${Math.min(questionInput.scrollHeight, 180)}px`;
+        syncSubmitState();
       };
       const closeSidebar = () => { sidebar.classList.remove('open'); scrim.classList.remove('open'); syncSidebar(); };
       const updateComposerContext = () => {
         if (!composerContext) return;
         if (currentDocuments.length) {
-          composerContext.textContent = `已附加 ${currentDocuments.length} 份文档 · 优先阅读文档`;
+          composerContext.textContent = `已附加 ${currentDocuments.length} 份文档 · 优先基于文档回答`;
           return;
         }
-        const mode = activeRuntimeInfo?.execution_mode;
-        if (mode === 'dsh_agent') composerContext.textContent = 'DSH 原生检索与直答';
-        else if (mode === 'pipeline') composerContext.textContent = '智能规划 · 检索 / 直答';
-        else composerContext.textContent = '智能检索与直答';
+        composerContext.textContent = '自动判断联网或直接回答 · 支持 MD / PDF';
       };
 
       const loadReadiness = async () => {
+        serviceStatus.classList.remove('ready', 'standby', 'offline');
         if (!navigator.onLine) {
           serviceStatus.classList.add('offline');
           serviceStatus.querySelector('span:last-child').textContent = '网络已断开';
@@ -441,31 +602,26 @@
           if (!response.ok) throw new Error('readiness unavailable');
           const data = await response.json();
           activeRuntimeInfo = data;
-          serviceStatus.classList.toggle('offline', !data.ready);
-          serviceStatus.querySelector('span:last-child').textContent = data.ready ? '可以提问' : '暂时不可用';
-          const modeLabel = data.execution_mode === 'dsh_agent'
-            ? 'DSH'
-            : data.execution_mode === 'pi_agent'
-              ? 'Pi'
-              : 'Pipeline';
-          const providerLabel = data.search_provider ? String(data.search_provider) : '';
           const modelLabel = data.final_model ? String(data.final_model) : '';
-          if (runtimeBadge && data.execution_mode) {
-            runtimeBadge.hidden = false;
-            runtimeBadge.textContent = providerLabel ? `${modeLabel} · ${providerLabel}` : modeLabel;
-            const ctxText = data.context_window ? ` · ctx ${Math.round(Number(data.context_window) / 1024)}K` : '';
-            runtimeBadge.title = `执行模式：${modeLabel}${modelLabel ? ` · 模型：${modelLabel}` : ''}${providerLabel ? ` · 检索：${providerLabel}` : ''}${ctxText}`;
+          const providerLabel = data.search_provider ? String(data.search_provider) : '';
+          const ctxText = data.context_window ? ` · ${Math.round(Number(data.context_window) / 1024)}K 上下文` : '';
+          if (data.ready) {
+            serviceStatus.classList.add('ready');
+            serviceStatus.querySelector('span:last-child').textContent = '服务就绪';
+            serviceStatus.title = `服务就绪${modelLabel ? ` · 模型：${modelLabel}` : ''}${providerLabel ? ` · 检索：${providerLabel}` : ''}${ctxText}`;
+          } else {
+            serviceStatus.classList.add('standby');
+            serviceStatus.querySelector('span:last-child').textContent = '等待模型服务';
+            serviceStatus.title = `后端已启动，尚未检测到推理引擎${modelLabel ? `（${modelLabel}）` : ''}`;
           }
-          serviceStatus.title = modelLabel
-            ? `${data.ready ? '服务就绪' : '服务未就绪'} · ${modelLabel}`
-            : (data.ready ? '服务就绪' : '服务未就绪');
           updateComposerContext();
         } catch (_) {
           serviceStatus.classList.add('offline');
-          serviceStatus.querySelector('span:last-child').textContent = '暂时不可用';
+          serviceStatus.querySelector('span:last-child').textContent = '服务离线';
           serviceStatus.title = '无法连接到后端服务';
         }
       };
+
       const formatBytes = (value) => {
         const bytes = Number(value || 0);
         if (bytes < 1024) return `${bytes} B`;
@@ -495,8 +651,29 @@
           error.textContent = documentNotice;
           attachmentTray.appendChild(error);
         }
-        questionInput.placeholder = currentDocuments.length ? `询问 ${currentDocuments[0].filename}…` : '向寻答提问，或上传一份文档…';
+        questionInput.placeholder = currentDocuments.length
+          ? `围绕 ${currentDocuments[0].filename} 提问…`
+          : '输入问题，或拖入 Markdown / PDF 文档…';
         updateComposerContext();
+      };
+
+      const createBrandSvg = () => {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        const c = document.createElementNS(ns, 'circle');
+        c.setAttribute('cx', '11'); c.setAttribute('cy', '11'); c.setAttribute('r', '6.5');
+        const p1 = document.createElementNS(ns, 'path');
+        p1.setAttribute('d', 'm16 16 4.5 4.5');
+        const p2 = document.createElementNS(ns, 'path');
+        p2.setAttribute('d', 'M11 8v6M8 11h6');
+        svg.append(c, p1, p2);
+        return svg;
       };
 
       const assistantShell = () => {
@@ -504,7 +681,8 @@
         row.className = 'message assistant';
         const avatar = document.createElement('div');
         avatar.className = 'assistant-avatar';
-        avatar.textContent = '寻';
+        avatar.setAttribute('aria-hidden', 'true');
+        avatar.appendChild(createBrandSvg());
         const body = document.createElement('div');
         body.className = 'assistant-body';
         row.append(avatar, body);
@@ -550,47 +728,47 @@
 
       const eventCopy = (stage, detail = {}) => {
         if (stage === 'preparing') return ['已收到问题', '正在开始处理'];
-        if (stage === 'responding') return ['识别为简单对话', '无需查找资料，直接回应'];
-        if (stage === 'history_reading') return [`正在阅读此前 ${detail.turn_count || 0} 轮对话`, '直接根据本次对话整理回答'];
+        if (stage === 'responding') return ['识别为直接对话', '无需查找资料，直接回应'];
+        if (stage === 'history_reading') return [`正在阅读此前 ${detail.turn_count || 0} 轮对话`, '直接根据上下文整理回答'];
         if (stage === 'contextualizing') return [`正在衔接此前 ${detail.turn_count || 0} 轮对话`, '补全当前问题中的上下文指代'];
         if (stage === 'context_resolved') return ['已理解当前追问', detail.resolved_question || '已形成完整问题'];
-        if (stage === 'planning') return ['正在理解问题范围', '判断需要回答的对象、字段和检索任务'];
-        if (stage === 'plan_completed') return [detail.decision === 'direct' ? '判断为无需联网，直接回答' : detail.decision === 'clarify' ? '需要先确认问题指代' : (detail.scope_mode === 'discover' ? `已设计 ${(detail.queries || []).length || 1} 个检索点` : `已拆分为 ${(detail.queries || []).length || 1} 个检索任务`), detail.decision === 'direct' ? (detail.reason || detail.goal || '无需外部资料，直接作答') : detail.decision === 'clarify' ? (detail.clarification || '缺少无法从公开资料确定的指代') : (detail.goal || '已形成本轮资料计划')];
-        if (stage === 'direct_answering') return ['正在直接生成回答', detail.message || '无需联网检索，直接作答'];
-        if (stage === 'clarifying') return ['正在等待你补充范围', detail.message || '补充范围后可以继续'];
-        if (stage === 'thinking') return [`第 ${detail.step || 1} 轮思考与核验`, detail.message || '正在分析问题与已有资料'];
-        if (stage === 'answering') return ['正在实时生成回答', detail.message || '思考完成，正文流式输出中'];
-        if (stage === 'searching') return ['开始查找相关资料', (detail.queries && detail.queries.length > 1) ? `并发检索 ${detail.queries.length} 个查询词` : (detail.query ? `围绕“${detail.query}”查找` : '正在理解问题并发起检索')];
-        if (stage === 'sources_found') return [`找到 ${detail.source_count || 0} 个参考来源`, `使用了 ${(detail.queries || []).length || 1} 个检索式${detail.duration_ms ? ` · 检索耗时 ${formatDurationMs(detail.duration_ms)}` : ''}`];
-        if (stage === 'search_points_collected') return [`${(detail.queries || []).length || 1} 个检索点均已取得材料`, '每个检索点将先独立归纳，再进入最终总结'];
-        if (stage === 'scope_discovering') return ['正在从资料中确定具体对象', `阅读首轮 ${detail.source_count || 0} 份资料后再确定本轮覆盖范围`];
-        if (stage === 'scope_discovered') return [detail.success === false ? '未能稳定拆分具体对象' : `已确定 ${(detail.subjects || []).length} 个代表性对象`, detail.success === false ? (detail.message || '将直接使用现有资料回答') : ((detail.subjects || []).join('、') || detail.message || '范围已经确定')];
-        if (stage === 'scope_searching') return [`开始逐对象补充查找`, `并行覆盖 ${detail.subject_count || 0} 个具体对象`];
-        if (stage === 'scope_sources_found') return [`逐对象补充找到 ${detail.source_count || 0} 个新来源`, `目前共 ${detail.total_source_count || 0} 个来源`];
-        if (stage === 'document_searching') return [`正在阅读 ${detail.document_count || 0} 份文档`, '定位与当前问题相关的章节和段落'];
-        if (stage === 'documents_found') return [`选出 ${detail.source_count || 0} 个文档片段`, '下面是本轮实际选中的文档位置'];
-        if (stage === 'reading') return [detail.url ? '正在抓取并阅读指定网页' : `开始逐篇阅读 ${detail.source_count || 0} 个来源`, detail.url || '每个来源独立阅读，互不混合'];
-        if (stage === 'read_completed') return ['网页正文读取完成', `${detail.host || detail.url || ''}${detail.cached ? ' · 复用已检索正文' : ''}${detail.duration_ms != null ? ` · 耗时 ${formatDurationMs(Math.max(1, Number(detail.duration_ms)))}` : ''}`];
-        if (stage === 'source_read') return [`已读 ${detail.completed || 0}/${detail.total || 0} · ${detail.source_id || '材料'} · ${detail.title || '参考资料'}`, `${detail.retrieval_point ? `检索点：${detail.retrieval_point} · ` : ''}${detail.retrieval_query ? `检索词：${detail.retrieval_query} · ` : ''}${detail.status === 'degraded' ? '读取不完整：' : '提取结果：'}${detail.summary_preview || '关键信息已提取'}`];
-        if (stage === 'auditing') return [`第 ${detail.round || 1} 次检查材料完整性`, `逐项检查问题需要的事实；当前共有 ${detail.source_count || 0} 份阅读结果`];
-        if (stage === 'audit_completed') return [detail.sufficient ? '材料检查通过' : '发现材料缺口', detail.sufficient ? (detail.message || '检查已经完成') : `${detail.message || '需要补充材料'}${(detail.queries || []).length ? `：${detail.queries.join('；')}` : ''}`];
-        if (stage === 'supplemental_searching') return [`第 ${detail.round || 1} 轮补充查找`, '只查找审核发现的缺失部分'];
-        if (stage === 'supplemental_sources_found') return [`补充找到 ${detail.source_count || 0} 个新来源`, `排除重复页面后，目前共 ${detail.total_source_count || 0} 个来源`];
-        if (stage === 'supplemental_reading') return [`开始阅读 ${detail.source_count || 0} 个补充来源`, `累计 ${detail.total_source_count || 0} 个来源`];
-        if (stage === 'reviewing') return [`正在进行第 ${detail.level || 1} 层材料归并`, `先在各检索点内归纳，再按上下文预算处理 ${detail.group_count || 0} 组材料`];
-        if (stage === 'evidence_group_read') return [`第 ${detail.level || 1} 层已归纳 ${detail.completed || 0}/${detail.total || 0} 组 · ${(detail.source_ids || []).join(' + ')}`, `${detail.retrieval_point ? `检索点：${detail.retrieval_point} · ` : ''}${detail.status === 'retained' ? '该检索点继续保持独立' : `合并结果：${detail.summary_preview || '重复信息已合并'}`}`];
-        if (stage === 'branch_finalizing') return [`正在形成 ${detail.branch_count || 0} 份分支最终总结`, (detail.retrieval_points || []).join('、') || '每个检索点分别确认当前信息'];
-        if (stage === 'branch_finalized') return [`分支总结 ${detail.completed || 0}/${detail.total || 0} · ${detail.retrieval_point || '检索点'}`, `${detail.status === 'degraded' ? '保留归并材料：' : '分支结果：'}${detail.summary_preview || '当前信息已经整理'}`];
-        if (stage === 'aggregating') return [`正在汇总 ${detail.branch_count || 0} 个独立分支`, (detail.retrieval_points || []).join('、') || '每个检索点已经各自形成一份总结'];
-        if (stage === 'aggregate_completed') return [detail.status === 'degraded' ? '分支汇总保留原材料' : '分支汇总已经完成', '接下来只根据这份汇总材料形成最终回答'];
-        if (stage === 'finalizing') return ['正在形成最终回答', detail.group_count ? `${detail.source_count || 0} 份网页材料已归并为 ${detail.group_count} 份最终材料` : `根据 ${detail.source_count || 0} 份阅读结果直接作答`];
-        if (stage === 'evidence_selecting') return ['正在建立回答与来源的对应关系', `逐项核对 ${detail.field_count || 0} 个必答字段`];
-        if (stage === 'evidence_page_checked') return [`已检查网页 ${detail.completed || 0}/${detail.total || 0} · ${detail.subject || '对象'} · ${detail.field || '字段'}`, `${detail.source_id || '材料'}：${detail.status === 'found' ? '找到候选事实' : detail.status === 'degraded' ? '本页读取未完成' : '本页没有该字段'}`];
-        if (stage === 'evidence_record_resolved') return [`已整理对象 ${detail.completed || 0}/${detail.total || 0}`, detail.subject || '字段记录已经整理'];
-        if (stage === 'evidence_field_selected') return [`已核对 ${detail.completed || 0}/${detail.total || 0} · ${detail.subject || '对象'} · ${detail.field || '字段'}`, detail.status === 'supported' ? `绑定来源 ${detail.source_id || ''}：${detail.fact_preview || '已有直接证据'}` : `${detail.status === 'conflict' ? '材料存在冲突' : '材料尚未覆盖'}：${detail.fact_preview || ''}`];
-        if (stage === 'recovering') return ['连接中断，正在恢复回答', '后台仍在继续处理，完成后会自动显示'];
-        if (stage === 'recovered') return ['回答已经恢复', '已从本地保存记录载入完整结果'];
-        if (stage === 'completed') return ['回答已经完成', '完整记录已写入本机'];
+        if (stage === 'planning') return ['正在分析问题意图', '判断是否需要联网检索并规划任务'];
+        if (stage === 'plan_completed') return [detail.decision === 'direct' ? '无需联网，直接回答' : detail.decision === 'clarify' ? '需要先确认问题范围' : (detail.scope_mode === 'discover' ? `已设计 ${(detail.queries || []).length || 1} 个检索方向` : `已拆分为 ${(detail.queries || []).length || 1} 个检索任务`), detail.decision === 'direct' ? (detail.reason || detail.goal || '无需外部资料，直接作答') : detail.decision === 'clarify' ? (detail.clarification || '缺少明确的目标指代') : (detail.goal || '已形成检索计划')];
+        if (stage === 'direct_answering') return ['正在直接生成回答', detail.message || '无需联网检索'];
+        if (stage === 'clarifying') return ['正在等待补充说明', detail.message || '补充目标后可继续回答'];
+        if (stage === 'thinking') return [`第 ${detail.step || 1} 轮思考与判断`, detail.message || '正在分析问题与已有资料'];
+        if (stage === 'answering') return ['正在实时生成回答', detail.message || '正文流式输出中'];
+        if (stage === 'searching') return ['正在联网检索', (detail.queries && detail.queries.length > 1) ? `并发搜索 ${detail.queries.length} 个查询词` : (detail.query ? `搜索“${detail.query}”` : '正在查找公开来源')];
+        if (stage === 'sources_found') return [`找到 ${detail.source_count || 0} 个参考来源`, `使用了 ${(detail.queries || []).length || 1} 个查询词${detail.duration_ms ? ` · 耗时 ${formatDurationMs(detail.duration_ms)}` : ''}`];
+        if (stage === 'search_points_collected') return [`${(detail.queries || []).length || 1} 组检索已取得材料`, '将先分别归纳，再整合为最终回答'];
+        if (stage === 'scope_discovering') return ['正在从资料中确定具体对象', `阅读首轮 ${detail.source_count || 0} 份资料以明确范围`];
+        if (stage === 'scope_discovered') return [detail.success === false ? '未能稳定拆分具体对象' : `已确定 ${(detail.subjects || []).length} 个对象`, detail.success === false ? (detail.message || '将直接使用现有资料回答') : ((detail.subjects || []).join('、') || detail.message || '范围已经确定')];
+        if (stage === 'scope_searching') return ['正在按对象补充检索', `并行覆盖 ${detail.subject_count || 0} 个对象`];
+        if (stage === 'scope_sources_found') return [`补充找到 ${detail.source_count || 0} 个新来源`, `累计 ${detail.total_source_count || 0} 个来源`];
+        if (stage === 'document_searching') return [`正在定位 ${detail.document_count || 0} 份文档`, '查找与当前问题相关的章节和段落'];
+        if (stage === 'documents_found') return [`选出 ${detail.source_count || 0} 个文档片段`, '下方列出本轮选中的文档位置'];
+        if (stage === 'reading') return [detail.url ? '正在读取指定网页' : `开始逐篇阅读 ${detail.source_count || 0} 个来源`, detail.url || '逐页提取关键信息'];
+        if (stage === 'read_completed') return ['网页正文读取完成', `${detail.host || detail.url || ''}${detail.cached ? ' · 复用已获取正文' : ''}${detail.duration_ms != null ? ` · 耗时 ${formatDurationMs(Math.max(1, Number(detail.duration_ms)))}` : ''}`];
+        if (stage === 'source_read') return [`已读 ${detail.completed || 0}/${detail.total || 0} · ${detail.source_id || '材料'} · ${detail.title || '参考资料'}`, `${detail.retrieval_point ? `方向：${detail.retrieval_point} · ` : ''}${detail.status === 'degraded' ? '读取不完整：' : '提取结果：'}${detail.summary_preview || '关键信息已提取'}`];
+        if (stage === 'auditing') return [`第 ${detail.round || 1} 次核验资料完整性`, `核对当前 ${detail.source_count || 0} 份阅读材料`];
+        if (stage === 'audit_completed') return [detail.sufficient ? '材料核验通过' : '发现资料缺口', detail.sufficient ? (detail.message || '已满足回答要求') : `${detail.message || '需要补充检索'}${(detail.queries || []).length ? `：${detail.queries.join('；')}` : ''}`];
+        if (stage === 'supplemental_searching') return [`第 ${detail.round || 1} 轮补充检索`, '针对缺失信息补充查找'];
+        if (stage === 'supplemental_sources_found') return [`补充找到 ${detail.source_count || 0} 个新来源`, `去重后共 ${detail.total_source_count || 0} 个来源`];
+        if (stage === 'supplemental_reading') return [`正在阅读 ${detail.source_count || 0} 个补充来源`, `累计 ${detail.total_source_count || 0} 个来源`];
+        if (stage === 'reviewing') return [`正在整理第 ${detail.level || 1} 层材料`, `归并 ${detail.group_count || 0} 组阅读笔记`];
+        if (stage === 'evidence_group_read') return [`已归并 ${detail.completed || 0}/${detail.total || 0} 组 · ${(detail.source_ids || []).join(' + ')}`, `${detail.status === 'retained' ? '保留独立分组' : (detail.summary_preview || '已合并重复信息')}`];
+        if (stage === 'branch_finalizing') return [`正在整理 ${detail.branch_count || 0} 个分支结论`, (detail.retrieval_points || []).join('、') || '各方向分别核对事实'];
+        if (stage === 'branch_finalized') return [`分支结论 ${detail.completed || 0}/${detail.total || 0} · ${detail.retrieval_point || '方向'}`, detail.summary_preview || '已整理完成'];
+        if (stage === 'aggregating') return [`正在汇总 ${detail.branch_count || 0} 个分支结果`, (detail.retrieval_points || []).join('、') || '统一汇总所有核验结论'];
+        if (stage === 'aggregate_completed') return [detail.status === 'degraded' ? '保留原始分支材料' : '分支汇总完成', '即将生成最终回答'];
+        if (stage === 'finalizing') return ['正在生成最终回答', detail.group_count ? `综合 ${detail.source_count || 0} 份来源生成结构化回答` : `基于 ${detail.source_count || 0} 份阅读结果作答`];
+        if (stage === 'evidence_selecting') return ['正在核对引用对应关系', `逐项检查 ${detail.field_count || 0} 个关键字段`];
+        if (stage === 'evidence_page_checked') return [`已核对 ${detail.completed || 0}/${detail.total || 0} · ${detail.subject || '对象'} · ${detail.field || '字段'}`, `${detail.source_id || '材料'}：${detail.status === 'found' ? '找到匹配事实' : detail.status === 'degraded' ? '本页读取不完整' : '未提及该项'}`];
+        if (stage === 'evidence_record_resolved') return [`已整理对象 ${detail.completed || 0}/${detail.total || 0}`, detail.subject || '记录已整理'];
+        if (stage === 'evidence_field_selected') return [`已确认 ${detail.completed || 0}/${detail.total || 0} · ${detail.subject || '对象'} · ${detail.field || '字段'}`, detail.status === 'supported' ? `绑定 ${detail.source_id || ''}：${detail.fact_preview || '已有直接依据'}` : `${detail.status === 'conflict' ? '存在冲突' : '暂未覆盖'}：${detail.fact_preview || ''}`];
+        if (stage === 'recovering') return ['连接中断，正在恢复回答', '后台仍在处理，完成后自动加载'];
+        if (stage === 'recovered') return ['回答已恢复', '已从本地保存记录载入完整结果'];
+        if (stage === 'completed') return ['回答已完成', '已自动保存到本地'];
         if (stage === 'failed') return ['本次回答未完成', detail.message || '处理过程中出现错误'];
         return [stage, ''];
       };
@@ -610,8 +788,8 @@
 
       const traceSourceMeta = (source) => {
         const parts = [];
-        if (source.retrieval_point) parts.push(`检索点 ${source.retrieval_point}`);
-        if (source.published_date) parts.push(`时间 ${source.published_date}`);
+        if (source.retrieval_point) parts.push(source.retrieval_point);
+        if (source.published_date) parts.push(String(source.published_date).slice(0, 10));
         if (/^https?:\/\//i.test(source.url || '')) {
           try { parts.push(new URL(source.url).hostname.replace(/^www\./, '')); }
           catch (_) {}
@@ -693,14 +871,14 @@
         heading.className = 'trace-heading';
         const title = document.createElement('span');
         title.className = 'trace-title';
-        title.textContent = '正在分析与处理';
+        title.textContent = '正在处理';
         const sub = document.createElement('span');
         sub.className = 'trace-summary';
-        sub.textContent = '过程会实时显示在这里';
+        sub.textContent = '执行步骤会实时更新在这里';
         heading.append(title, sub);
         const chevron = document.createElement('span');
         chevron.className = 'trace-chevron';
-        chevron.textContent = '⌃';
+        chevron.textContent = '⌄';
         summary.append(state, heading, chevron);
         const body = document.createElement('div');
         body.className = 'trace-body';
@@ -777,15 +955,15 @@
             details.classList.remove('running');
             details.classList.add('done');
             if (isClarifyPath) {
-              title.textContent = '范围确认过程';
+              title.textContent = '范围确认';
               if (open) details.open = false;
             } else if ((isDirectPath || (!didWebSearch && !didDocumentRead))) {
-              title.textContent = '思考与直答过程';
+              title.textContent = '思考过程';
               if (open) details.open = false;
             } else if (didDocumentRead && !didWebSearch) {
-              title.textContent = '文档检索与阅读过程';
+              title.textContent = '文档阅读过程';
             } else {
-              title.textContent = '查找与阅读过程';
+              title.textContent = '联网检索与阅读过程';
             }
             sub.textContent = stage === 'recovered'
               ? '已从本地保存记录恢复'
@@ -813,15 +991,15 @@
           details.classList.add('done');
           if (!events.length) {
             title.textContent = '已保存的回答';
-            sub.textContent = '此记录创建于详细过程启用前';
+            sub.textContent = '此记录未附带过程明细';
           } else if (isClarifyPath) {
-            title.textContent = '范围确认过程';
+            title.textContent = '范围确认';
           } else if (isDirectPath || (!didWebSearch && !didDocumentRead)) {
-            title.textContent = '思考与直答过程';
+            title.textContent = '思考过程';
           } else if (didDocumentRead && !didWebSearch) {
-            title.textContent = '文档检索与阅读过程';
+            title.textContent = '文档阅读过程';
           } else {
-            title.textContent = '查找与阅读过程';
+            title.textContent = '联网检索与阅读过程';
           }
         }
         return { details, update, appendReasoning, isTerminal: () => terminal };
@@ -831,14 +1009,14 @@
         const url = String(source.url || '');
         if (url.startsWith('document://')) {
           const chunkMatch = url.match(/#chunk-(\d+)/i);
-          return chunkMatch ? `本地文档原文 · 第 ${chunkMatch[1]} 段` : '本地文档原文片段';
+          return chunkMatch ? `本地文档 · 第 ${chunkMatch[1]} 段` : '本地文档片段';
         }
         const parts = [];
         if (/^https?:\/\//i.test(url)) {
           try { parts.push(new URL(url).hostname.replace(/^www\./, '')); } catch (_) {}
         }
         if (source.published_date) parts.push(String(source.published_date).slice(0, 10));
-        return parts.join(' · ') || '点击展开已抓取的原文摘录';
+        return parts.join(' · ') || '点击展开原文摘录';
       };
 
       const appendSources = (body, sources, evidence = [], sourceExcerpts = {}) => {
@@ -858,7 +1036,7 @@
         details.className = 'source-details';
         details.open = true;
         const summary = document.createElement('summary');
-        summary.textContent = `参考来源 · ${sources.length} 个（点击卡片定位原文内容）`;
+        summary.textContent = `参考来源 · ${sources.length} 个（点击卡片查看原文摘录）`;
         const grid = document.createElement('div');
         grid.className = 'source-grid';
         sources.forEach((source, index) => {
@@ -1088,18 +1266,18 @@
           || readerMode === 'model-clarification'
           || trace.some((ev) => ev?.stage === 'clarifying' || (ev?.stage === 'plan_completed' && ev?.detail?.decision === 'clarify'))
         ) {
-          return { text: '范围澄清', cls: 'clarify' };
+          return { text: '需要补充说明', cls: 'clarify' };
         }
         if (
           retrievalMode === 'direct'
           || (!sources.length && ['direct', 'dsh-native', 'pi-xml-agent', 'local-conversation', 'conversation-history', 'history', 'conversation', ''].includes(retrievalMode))
         ) {
-          return { text: '直接回答 · 免检索', cls: 'direct' };
+          return { text: '直接回答', cls: 'direct' };
         }
         const hasDoc = sources.some((src) => String(src?.url || '').startsWith('document://'));
         const hasWeb = sources.some((src) => /^https?:\/\//i.test(String(src?.url || '')));
         if (retrievalMode === 'document' || (hasDoc && !hasWeb)) {
-          return { text: `本地文档阅读 · ${sources.length} 个片段`, cls: 'document' };
+          return { text: `文档精读 · ${sources.length} 个片段`, cls: 'document' };
         }
         if (sources.length) {
           return { text: `联网核验 · ${sources.length} 个来源`, cls: 'web' };
@@ -1112,9 +1290,9 @@
         const badgeInfo = answerModeBadge(data);
         const traceTitleNode = body.querySelector('.trace-card.done .trace-title');
         if (traceTitleNode && badgeInfo) {
-          if (badgeInfo.cls === 'clarify') traceTitleNode.textContent = '范围确认过程';
-          else if (badgeInfo.cls === 'direct') traceTitleNode.textContent = '思考与直答过程';
-          else if (badgeInfo.cls === 'document') traceTitleNode.textContent = '文档检索与阅读过程';
+          if (badgeInfo.cls === 'clarify') traceTitleNode.textContent = '范围确认';
+          else if (badgeInfo.cls === 'direct') traceTitleNode.textContent = '思考过程';
+          else if (badgeInfo.cls === 'document') traceTitleNode.textContent = '文档阅读过程';
         }
         const labelRow = document.createElement('div');
         labelRow.className = 'answer-label-row';
@@ -1136,8 +1314,8 @@
         const meta = document.createElement('div');
         meta.className = 'message-meta';
         const seconds = Number(data.timings_ms?.total || 0) / 1000;
-        const metaParts = [`${seconds.toFixed(1)} 秒`, '已保存到本机'];
-        if (data.degraded) metaParts.push('部分步骤降级');
+        const metaParts = [`${seconds.toFixed(1)} 秒`, '已保存到本地'];
+        if (data.degraded) metaParts.push('部分步骤已降级');
         const metaText = document.createElement('span');
         metaText.textContent = metaParts.join(' · ');
         const copy = document.createElement('button');
@@ -1148,7 +1326,7 @@
           try {
             await navigator.clipboard.writeText(data.answer || '');
             copy.textContent = '已复制';
-          } catch (_) { copy.textContent = '复制失败，请手动选择文字'; }
+          } catch (_) { copy.textContent = '复制失败，请手动选择'; }
           setTimeout(() => { copy.textContent = '复制回答'; }, 2200);
         });
         meta.append(copy, metaText);
@@ -1267,7 +1445,6 @@
           activeUploadController = null;
           pending = false;
           uploading = false;
-          submit.disabled = false;
           attach.disabled = false;
           questionInput.disabled = false;
           if (detachedAnswer) monitorDetachedAnswer(detachedAnswer);
@@ -1290,10 +1467,10 @@
           if (turn.status === 'error') appendError(body, turn.error?.message || '处理未完成');
           else finishAssistant(body, turn);
         });
-        chatTitle.textContent = record.title || (turns[0]?.question || currentDocuments[0]?.filename || '历史记录').slice(0, 42);
-        submit.disabled = false;
+        chatTitle.textContent = record.title || (turns[0]?.question || currentDocuments[0]?.filename || '历史对话').slice(0, 42);
         attach.disabled = false;
         questionInput.disabled = false;
+        syncSubmitState();
         markActiveHistory();
         closeSidebar();
         scrollToBottom();
@@ -1352,7 +1529,7 @@
         if (!conversationRecords.length) {
           const empty = document.createElement('div');
           empty.className = 'history-empty';
-          empty.textContent = '还没有本地记录。完成一次提问后会自动保存在这里。';
+          empty.textContent = '暂无对话记录，完成首次提问后会自动保存在这里。';
           historyList.appendChild(empty);
           return;
         }
@@ -1436,7 +1613,6 @@
         uploading = false;
         conversationId = createConversationId();
         saveConversationIdentity();
-        submit.disabled = false;
         attach.disabled = false;
         questionInput.disabled = false;
         questionInput.value = '';
@@ -1446,23 +1622,19 @@
         resizeComposer();
         conversation.querySelectorAll('.message').forEach((node) => node.remove());
         welcome.hidden = false;
-        chatTitle.textContent = '新的对话';
+        chatTitle.textContent = '新对话';
         markActiveHistory();
         closeSidebar();
         questionInput.focus();
         if (detachedAnswer) monitorDetachedAnswer(detachedAnswer);
       };
 
-      document.querySelector('#new-chat').addEventListener('click', resetChat);
-      attach.addEventListener('click', () => { if (!pending && !uploading) documentFile.click(); });
-      documentFile.addEventListener('change', async () => {
-        const file = documentFile.files?.[0];
-        documentFile.value = '';
-        if (!file) return;
+      const uploadFile = async (file) => {
+        if (!file || pending || uploading) return;
         documentNotice = '';
         const isPdf = /\.pdf$/i.test(file.name);
         if (!/\.(md|markdown|pdf)$/i.test(file.name)) {
-          documentNotice = '支持 .md、.markdown 或 .pdf 文件';
+          documentNotice = '仅支持 .md、.markdown 或 .pdf 文件';
           renderDocuments();
           return;
         }
@@ -1478,7 +1650,7 @@
         activeUploadController?.abort();
         activeUploadController = uploadController;
         attach.disabled = true;
-        submit.disabled = true;
+        syncSubmitState();
         try {
           let content = '';
           let contentBase64 = '';
@@ -1536,7 +1708,7 @@
           while (true) {
             const { value, done } = await streamReader.read();
             buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-            const lines = buffer.split('\n');
+            const lines = buffer.split(/\r?\n/);
             buffer = lines.pop() || '';
             lines.forEach(consumeUploadLine);
             if (done) break;
@@ -1576,9 +1748,32 @@
           activeUploadController = null;
           uploading = false;
           attach.disabled = pending;
-          submit.disabled = pending;
+          syncSubmitState();
         }
+      };
+
+      document.querySelector('#new-chat').addEventListener('click', resetChat);
+      attach.addEventListener('click', () => { if (!pending && !uploading) documentFile.click(); });
+      documentFile.addEventListener('change', () => {
+        const file = documentFile.files?.[0];
+        documentFile.value = '';
+        if (file) uploadFile(file);
       });
+      composerBox.addEventListener('dragover', (event) => {
+        if (pending || uploading) return;
+        event.preventDefault();
+        composerBox.classList.add('drag-over');
+      });
+      composerBox.addEventListener('dragleave', (event) => {
+        if (!composerBox.contains(event.relatedTarget)) composerBox.classList.remove('drag-over');
+      });
+      composerBox.addEventListener('drop', (event) => {
+        event.preventDefault();
+        composerBox.classList.remove('drag-over');
+        const file = event.dataTransfer?.files?.[0];
+        if (file) uploadFile(file);
+      });
+
       const menu = document.querySelector('#menu');
       const app = document.querySelector('.app');
       const mobileSidebar = window.matchMedia('(max-width: 780px)');
@@ -1626,7 +1821,7 @@
       questionInput.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
           event.preventDefault();
-          if (!pending && !uploading) form.requestSubmit();
+          if (!pending && !uploading && questionInput.value.trim()) form.requestSubmit();
         }
       });
 
@@ -1648,7 +1843,7 @@
         activeController?.abort();
         activeController = controller;
         pending = true;
-        submit.disabled = true;
+        syncSubmitState();
         attach.disabled = true;
         questionInput.disabled = true;
         welcome.hidden = true;
@@ -1682,7 +1877,7 @@
             liveWrap.className = 'live-stream-wrap';
             const liveLabel = document.createElement('div');
             liveLabel.className = 'answer-label';
-            liveLabel.textContent = '回答 · 实时生成中';
+            liveLabel.textContent = '回答 · 生成中';
             liveAnswer = document.createElement('div');
             liveAnswer.className = 'assistant-answer';
             liveWrap.append(liveLabel, liveAnswer);
@@ -1742,9 +1937,9 @@
           if (generation !== requestGeneration) return;
           activeController = null;
           pending = false;
-          submit.disabled = false;
           attach.disabled = false;
           questionInput.disabled = false;
+          syncSubmitState();
           questionInput.focus();
           scrollToBottom();
         }
@@ -1768,7 +1963,7 @@
         }
         const generation = ++requestGeneration;
         pending = true;
-        submit.disabled = true;
+        syncSubmitState();
         attach.disabled = true;
         questionInput.disabled = true;
         welcome.hidden = true;
@@ -1795,9 +1990,9 @@
           monitorDetachedAnswer(descriptor);
         }
         pending = false;
-        submit.disabled = false;
         attach.disabled = false;
         questionInput.disabled = false;
+        syncSubmitState();
         questionInput.focus();
         scrollToBottom();
       };
