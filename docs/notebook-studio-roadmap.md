@@ -15,6 +15,12 @@
   - **右栏（`348px` 原文证据定位与持久化笔记）**：点击任意回答或工坊卡片中的 `[S#]` 即刻跳转到右栏 `2px` 竖线高亮的原文分块，支持新建、编辑、保存与删除研究本持久化笔记（`/v1/notes/*`）。
 - **冷碳暗色 / 冷铝亮色双主题跨页同步**：默认冷碳暗色（`#141518` + `#18D1FF` 信号青），顶栏 `LIGHT` / `DARK` 一键切换至冷铝亮色（`#FAFAFB` + `#121316` 碳黑），零圆角堆料、零悬浮阴影，并与 `/agents` 执行追踪页（`static/agents.html`）共享同一主题存储。
 
+| 冷碳暗色三栏研究工作台（`data-theme="dark"`） | 冷铝亮色三栏研究工作台（`data-theme="light"`） |
+| :---: | :---: |
+| ![冷碳暗色三栏工作台](assets/notebook-workspace-dark.png) | ![冷铝亮色三栏工作台](assets/notebook-workspace-light.png) |
+
+![执行节点追踪视图](assets/notebook-agents-dark.png)
+
 ### 2. 三域资料范围控制（Scope Mode）与大型笔记本多步检索循环
 - **打通本地文档与 `dsh_agent` 协同链路**（`src/rwkv_search_reader/pipeline.py`、`dsh_agent.py`）：修复了旧版只要会话存在本地上传文档便 100% 旁路 `dsh_agent` 的架构断层，统一使用显式来源标签 `[S# | 本地资料: 文件名]` 与 `[S# | 外部网页: 域名]`：
   - `sources_only`：移除公网工具，严格在勾选资料范围内闭卷作答、消解跨版本冲突并主动驳斥虚假前提；

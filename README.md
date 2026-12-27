@@ -28,6 +28,23 @@
 
 ---
 
+## 前端工作台界面预览（冷碳暗色 / 冷铝亮色双主题）
+
+### 1. 三栏式 Research Notebook 研读工作台 · 冷碳暗色（默认 `#141518`）
+> 左栏多源资料勾选与导入（本地 Markdown / PDF / 网页抓取固化）· 中栏三域范围控制、并发研读工坊与结构化对比输出 · 右栏 `S01..S03` `2px` 竖线原文分块溯源
+
+![Research Notebook 工作台 · 冷碳暗色主题](docs/assets/notebook-workspace-dark.png)
+
+### 2. 三栏式 Research Notebook 研读工作台 · 冷铝亮色（顶栏一键切换 `#FAFAFB`）
+
+![Research Notebook 工作台 · 冷铝亮色主题](docs/assets/notebook-workspace-light.png)
+
+### 3. `/agents` 实时执行节点追踪视图（跨页自动同步双主题）
+
+![SearchReader 执行节点追踪视图](docs/assets/notebook-agents-dark.png)
+
+---
+
 ## 官方 NoRA 权重与四套严格留出实机评测
 
 训练完成的单文件 `v4` NoRA 适配器已公开托管于 Hugging Face 组织仓库 **[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)**（遵循“不记忆世界知识，专精检索决策、证据归属、反事实服从与结构化整理”原则，外部使用者**无需重新训练**）：
