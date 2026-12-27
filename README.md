@@ -19,6 +19,16 @@
 
 ---
 
+## 前端界面预览
+
+### 1. SearchReader 联网查证与文档精读主界面
+![SearchReader 联网查证与文档精读主界面](docs/assets/searchreader-chat.png)
+
+### 2. `/agents` 实时执行追踪视图
+![SearchReader 实时执行追踪视图](docs/assets/searchreader-agents.png)
+
+---
+
 ## 官方权重与 650 题严格留出评测
 
 训练完成的单文件 NoRA v3 适配器已公开托管于 Hugging Face 组织仓库 **[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)**（外部使用者**无需重新训练**）：
