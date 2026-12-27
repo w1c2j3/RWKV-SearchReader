@@ -25,6 +25,7 @@ from .models import (
 )
 from .reader import (
     RWKVReader,
+    _explicit_non_execution_direct_task,
     _freshness_review_queries,
     _missing_field_queries,
     _numeric_route_label,
@@ -615,6 +616,7 @@ class SearchReaderPipeline:
         document_passages: list[MarkdownPassage] | None = None,
         *,
         locale: str = "",
+        scope_mode: str = "auto",
         on_delta: Callable[[str], None] | None = None,
         on_reasoning_delta: Callable[[str], None] | None = None,
         on_sources: Callable | None = None,
@@ -700,8 +702,18 @@ class SearchReaderPipeline:
                     )
                 return result
 
+            clean_scope = str(scope_mode or "auto").strip().casefold()
+            if clean_scope not in {"auto", "sources_only", "sources_and_web", "web_only"}:
+                clean_scope = "auto"
             pipeline_warnings: list[str] = []
-            local_passages = list(document_passages or [])
+            local_passages = (
+                [] if clean_scope == "web_only" else list(document_passages or [])
+            )
+            if clean_scope == "sources_only" and not local_passages:
+                raise SearchReaderError(
+                    "input",
+                    "当前为「仅选中资料」闭卷模式，请先在左侧资料库添加或勾选至少一份资料，或切换至联网模式。",
+                )
             history = (
                 conversation_history[-self.settings.conversation_turns :]
                 if conversation_history is not None
@@ -762,10 +774,14 @@ class SearchReaderPipeline:
                         },
                     )
                 return result
-            web_enabled = not local_passages or bool(
-                _EXPLICIT_WEB_RE.search(normalized)
+            # Standalone explicit non-execution meta-instruction (e.g. "不要检索，只把这句话翻译成英文：...")
+            # must bypass both web search and Notebook document summarization even when local_passages exist.
+            non_exec_reason = (
+                _explicit_non_execution_direct_task(normalized)
+                if clean_scope != "sources_only" or not _DOCUMENT_REFERENCE_RE.search(normalized)
+                else ""
             )
-            if web_enabled and not local_passages:
+            if local_passages and non_exec_reason and not _DOCUMENT_REFERENCE_RE.search(normalized):
                 if self.settings.execution_mode == "dsh_agent":
                     from .dsh_agent import DshWebAgent
 
@@ -778,11 +794,80 @@ class SearchReaderPipeline:
                         normalized,
                         session_id=session_id,
                         conversation_history=history,
+                        document_passages=[],
+                        scope_mode="auto",
                         on_progress=on_progress,
                         on_delta=on_delta,
                         on_reasoning_delta=on_reasoning_delta,
                         on_sources=on_sources,
                     )
+                emit("planning", {"message": "正在判断问题范围并拆分需要回答的记录"})
+                emit(
+                    "plan_completed",
+                    {
+                        "decision": "direct",
+                        "reason": non_exec_reason,
+                        "queries": [],
+                        "records": [],
+                        "message": "识别为非执行文本处理指令，直接作答",
+                    },
+                )
+                direct_started = time.perf_counter()
+                answer = self.reader.answer_direct(
+                    normalized,
+                    conversation_history=history,
+                    on_progress=emit,
+                    on_delta=on_delta,
+                    on_reasoning_delta=on_reasoning_delta,
+                )
+                timings["direct"] = round((time.perf_counter() - direct_started) * 1000, 1)
+                timings["total"] = round((time.perf_counter() - started) * 1000, 1)
+                emit("completed", {"duration_ms": timings["total"]})
+                return PipelineResult(
+                    request_id=request_id,
+                    session_id=session_id,
+                    question=normalized,
+                    answer=answer,
+                    queries=[],
+                    sources=[],
+                    evidence=[],
+                    retrieval_mode="direct",
+                    search_provider="",
+                    reader_mode="rwkv-direct-answer",
+                    degraded=False,
+                    warnings=pipeline_warnings,
+                    timings_ms=timings,
+                    trace=trace,
+                )
+
+            if clean_scope == "sources_only":
+                web_enabled = False
+            elif clean_scope in {"sources_and_web", "web_only"}:
+                web_enabled = True
+            else:
+                web_enabled = not local_passages or bool(
+                    _EXPLICIT_WEB_RE.search(normalized)
+                )
+            if self.settings.execution_mode == "dsh_agent":
+                from .dsh_agent import DshWebAgent
+
+                agent = DshWebAgent(
+                    self.settings,
+                    self.provider,
+                    call_observer=self.reader.call_observer,
+                )
+                return agent.run(
+                    normalized,
+                    session_id=session_id,
+                    conversation_history=history,
+                    document_passages=local_passages,
+                    scope_mode=clean_scope,
+                    on_progress=on_progress,
+                    on_delta=on_delta,
+                    on_reasoning_delta=on_reasoning_delta,
+                    on_sources=on_sources,
+                )
+            if web_enabled and not local_passages:
                 if self.settings.execution_mode == "pi_agent":
                     from .pi_agent import PiWebAgent
 
@@ -819,7 +904,7 @@ class SearchReaderPipeline:
             representative_scope = False
             if (
                 web_enabled
-                and not local_passages
+                and (not local_passages or clean_scope == "sources_and_web")
                 and self.settings.research_plan_enabled
             ):
                 emit(
@@ -894,7 +979,7 @@ class SearchReaderPipeline:
                         },
                     )
                 timings["plan"] = round((time.perf_counter() - stage) * 1000, 1)
-                if research_plan and research_plan.decision == "direct":
+                if research_plan and research_plan.decision == "direct" and not local_passages:
                     direct_started = time.perf_counter()
                     answer = self.reader.answer_direct(
                         effective_question,
@@ -936,7 +1021,9 @@ class SearchReaderPipeline:
                             },
                         )
                     return result
-                if research_plan and research_plan.decision == "clarify":
+                elif research_plan and research_plan.decision == "direct" and local_passages:
+                    web_enabled = False
+                if research_plan and research_plan.decision == "clarify" and not local_passages:
                     timings["total"] = round((time.perf_counter() - started) * 1000, 1)
                     emit(
                         "clarifying",

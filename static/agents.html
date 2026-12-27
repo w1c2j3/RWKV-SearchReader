@@ -1,31 +1,60 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>RWKV SearchReader · 执行追踪</title>
+  <title>SEARCHREADER · 执行节点追踪</title>
+  <script>
+    (() => {
+      const saved = localStorage.getItem("rwkv_sr_theme");
+      document.documentElement.setAttribute("data-theme", saved === "light" ? "light" : "dark");
+    })();
+  </script>
   <style>
-    :root {
-      color-scheme: light;
-      font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+    :root,
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
       font-synthesis: none;
-      --ink: #181a18;
-      --ink-2: #353835;
-      --muted: #5d615d;
-      --faint: #676b66;
-      --paper: #f9f9f7;
-      --sidebar-bg: #f2f2ee;
-      --card: #ffffff;
-      --line: #e4e4dd;
-      --soft-line: #ecebe4;
-      --accent: #174d3e;
-      --accent-hover: #123e32;
-      --accent-soft: #e7f1ed;
-      --accent-border: #c5dbd3;
-      --warn: #b26b1d;
-      --danger: #b44336;
+      --ink: #eceef2;
+      --ink-2: #9ca2ae;
+      --muted: #6f7684;
+      --faint: #555b66;
+      --paper: #141518;
+      --sidebar-bg: #111214;
+      --card: #17191d;
+      --line: #25282e;
+      --soft-line: #1d2025;
+      --accent: #18d1ff;
+      --accent-hover: #4addff;
+      --accent-soft: #1b2229;
+      --accent-border: #2f4350;
+      --warn: #e5a93b;
+      --danger: #e5534b;
+      --btn-bg: #eceef2;
+      --btn-fg: #111214;
     }
-    * { box-sizing: border-box; }
+    html[data-theme="light"] {
+      color-scheme: light;
+      --ink: #121316;
+      --ink-2: #4e535e;
+      --muted: #6d7380;
+      --faint: #8a909e;
+      --paper: #fafafb;
+      --sidebar-bg: #f3f4f6;
+      --card: #ffffff;
+      --line: #dcdfe5;
+      --soft-line: #eaecef;
+      --accent: #121316;
+      --accent-hover: #2b2e35;
+      --accent-soft: #eaecef;
+      --accent-border: #b8bec9;
+      --warn: #d95338;
+      --danger: #c93b2b;
+      --btn-bg: #121316;
+      --btn-fg: #fafafb;
+    }
+    * { box-sizing: border-box; border-radius: 0 !important; box-shadow: none !important; }
     [hidden] { display: none !important; }
     body { margin: 0; background: var(--paper); color: var(--ink); -webkit-font-smoothing: antialiased; }
     button, input, select { font: inherit; }
@@ -74,10 +103,10 @@
 
     /* Top header */
     header {
-      margin-left: 264px; height: 60px; padding: 0 28px;
+      margin-left: 264px; height: 48px; padding: 0 28px;
       display: flex; align-items: center; justify-content: space-between;
-      background: rgb(249 249 247 / 88%); backdrop-filter: blur(14px);
-      border-bottom: 1px solid var(--line); font-size: 13px;
+      background: var(--sidebar-bg);
+      border-bottom: 1px solid var(--line); font-size: 12px;
     }
     .breadcrumb { color: var(--faint); }
     .breadcrumb strong { color: var(--ink); font-weight: 600; margin-left: 8px; }
@@ -117,8 +146,8 @@
     button { border: 1px solid var(--line); border-radius: 9px; padding: 8px 14px; background: var(--card); color: var(--ink-2); font-size: 12.5px; font-weight: 520; transition: .15s ease; }
     button:hover:not(:disabled) { border-color: var(--accent-border); color: var(--accent); }
     button:disabled { opacity: .45; cursor: default; }
-    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); padding: 9px 18px; }
-    button.primary:hover:not(:disabled) { background: var(--accent-hover); color: #fff; border-color: var(--accent-hover); }
+    button.primary { background: var(--btn-bg); color: var(--btn-fg); border-color: var(--btn-bg); padding: 9px 18px; font-weight: 650; }
+    button.primary:hover:not(:disabled) { opacity: 0.88; background: var(--btn-bg); color: var(--btn-fg); border-color: var(--btn-bg); }
     select { border: 1px solid var(--line); background: var(--card); padding: 6px 10px; border-radius: 8px; color: var(--ink-2); font-size: 12px; }
 
     /* Stats */
@@ -141,7 +170,7 @@
 
     .orchestrator {
       display: flex; gap: 11px; align-items: center; padding: 11px 14px;
-      background: #f2f6f4; border: 1px solid var(--accent-border); border-radius: 10px; margin: 12px 0 10px;
+      background: var(--card); border: 1px solid var(--line); margin: 12px 0 10px;
     }
     .orb { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); font-size: 14px; font-weight: 700; flex-shrink: 0; }
     .orchestrator strong { font-size: 12.5px; font-weight: 600; color: var(--accent); }
@@ -183,10 +212,10 @@
     .agent.flash { animation: spotlight 1.4s ease-out; }
     @keyframes spotlight { 0% { box-shadow: 0 0 0 3px rgb(23 77 62 / 32%); } 100% { box-shadow: 0 0 0 0 transparent; } }
 
-    .agent-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: var(--node-soft, #f5f6f3); border-bottom: 1px solid var(--soft-line); flex-shrink: 0; }
-    .agent-head strong { display: flex; align-items: center; gap: 7px; font: 600 10.5px ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--ink-2); }
-    .agent-head strong:before { content: ""; width: 6px; height: 6px; background: var(--node-accent, var(--accent)); border-radius: 2px; }
-    .agent-head .state { font-size: 10px; font-weight: 600; padding: 3px 7px; border-radius: 999px; background: #eeefe9; color: var(--muted); }
+    .agent-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: var(--sidebar-bg); border-bottom: 1px solid var(--line); flex-shrink: 0; }
+    .agent-head strong { display: flex; align-items: center; gap: 7px; font: 600 10.5px ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--ink); }
+    .agent-head strong:before { content: ""; width: 6px; height: 6px; background: var(--accent); }
+    .agent-head .state { font-size: 10px; font-weight: 600; padding: 2px 7px; background: var(--accent-soft); color: var(--ink-2); }
     .agent[data-state="running"] .state { background: var(--accent-soft); color: var(--accent); }
     .agent[data-state="done"] .state { background: #edf4ef; color: #2b6638; }
     .agent[data-state="error"] .state { background: #fbf1e6; color: var(--warn); }
@@ -194,10 +223,10 @@
     .agent-group { margin: 12px 14px 0; color: var(--ink); font-size: 13px; font-weight: 600; line-height: 1.45; height: 37px; flex-shrink: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .model { margin: 5px 14px 0; font: 10px ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .section-label { margin: 10px 14px 5px; font-size: 10.5px; font-weight: 600; color: var(--muted); }
-    .payload { margin: 0 14px; padding: 7px 9px; border: 1px solid var(--soft-line); background: #fafaf8; border-radius: 7px; height: 72px; flex-shrink: 0; color: var(--ink-2); font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+    .payload { margin: 0 14px; padding: 7px 9px; border: 1px solid var(--line); background: var(--paper); height: 72px; flex-shrink: 0; color: var(--ink-2); font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
     .call-history { height: 54px; flex-shrink: 0; margin: 0 14px; padding: 0 0 0 14px; overflow: auto; color: var(--muted); font: 10px/1.8 ui-monospace, SFMono-Regular, Consolas, monospace; }
     .call-output { margin: 0 14px 10px; font-size: 12px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; min-height: 36px; flex: 1; color: var(--ink-2); }
-    .expand-node { align-self: stretch; border: 0; border-top: 1px solid var(--soft-line); border-radius: 0; font-size: 11px; color: var(--muted); background: #fafaf8; text-align: right; padding: 7px 14px; }
+    .expand-node { align-self: stretch; border: 0; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); background: var(--sidebar-bg); text-align: right; padding: 7px 14px; }
     .expand-node:hover { background: var(--accent-soft); color: var(--accent); }
 
     .progress-panel { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
@@ -260,7 +289,7 @@
     </div>
     <a class="rail-link" href="/">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
-      <span>返回对话</span>
+      <span>返回研究工作台</span>
     </a>
     <div class="rail-label">执行阶段</div>
     <div class="rail-steps">
@@ -277,10 +306,11 @@
   </aside>
 
   <header>
-    <div class="breadcrumb">SearchReader / <strong>执行追踪</strong></div>
+    <div class="breadcrumb">SEARCHREADER / <strong>执行节点追踪</strong></div>
     <div class="header-actions">
+      <button type="button" id="agents-theme-btn" style="padding:4px 10px;font-size:11px;letter-spacing:.05em;">LIGHT</button>
       <span class="status-pill" id="service-status"><span class="status-dot"></span><span>检查中</span></span>
-      <a class="back-link" href="/">返回对话 ↗</a>
+      <a class="back-link" href="/">返回研究工作台 ↗</a>
     </div>
   </header>
 
@@ -402,6 +432,18 @@
     }
     loadReadiness();
     setInterval(loadReadiness, 30000);
+    const syncAgentsThemeBtn = () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      $("agents-theme-btn").textContent = cur === "dark" ? "LIGHT" : "DARK";
+    };
+    syncAgentsThemeBtn();
+    $("agents-theme-btn").onclick = () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      const next = cur === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      localStorage.setItem("rwkv_sr_theme", next);
+      syncAgentsThemeBtn();
+    };
 
     function element(tag, className, text) {
       const e = document.createElement(tag);
