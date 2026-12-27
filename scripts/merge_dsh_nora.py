@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download, verify, and offline-merge the SearchReader v3 Ortho-LoRA / NoRA adapter into RWKV-7 G1N 7.2B.
+"""Download, verify, and offline-merge the SearchReader v3 NoRA adapter into RWKV-7 G1N 7.2B.
 
 Supports three merge backends (in automatic priority order):
 1. `rwkv_peft_weight_merge` (C++ streaming ZIP64 merger from `rwkv_lightning_cuda`, if installed)
@@ -7,7 +7,7 @@ Supports three merge backends (in automatic priority order):
 3. `torch` fallback (`torch.load` / `torch.save`)
 
 Also auto-downloads both the official base checkpoint (`BlinkDL/rwkv7-g1`) with HTTP Range
-resume and the trained v3 Ortho-LoRA / NoRA adapter (`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`)
+resume and the trained v3 NoRA adapter (`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`)
 with automatic `hf-mirror.com` fallback.
 
 Note for `irwkv` users:
@@ -42,7 +42,7 @@ EXPECTED_BASE_SHA256 = (
 )
 
 HF_REPO_ID = "RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA"
-ADAPTER_FILENAME = "rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth"
+ADAPTER_FILENAME = "rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth"
 EXPECTED_ADAPTER_SHA256 = (
     "34b2c0f2a791e8a1173c73c4ce59313893061b79cfec611580e578a22eb503af"
 )
@@ -839,7 +839,7 @@ def merge_with_torch(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Auto-download & offline-merge the SearchReader v3 Ortho-LoRA / NoRA adapter into RWKV-7 G1N 7.2B."
+        description="Auto-download & offline-merge the SearchReader v3 NoRA adapter into RWKV-7 G1N 7.2B."
     )
     parser.add_argument(
         "--base-model",

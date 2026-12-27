@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the high-volume balanced RWKV-7 G1N 7.2B SearchReader Ortho-LoRA v3 dataset.
+"""Build the high-volume balanced RWKV-7 G1N 7.2B SearchReader NoRA v3 dataset.
 
 Addresses every weak spot verified by the 650-case held-out benchmark while maintaining
 strict zero-leakage against all evaluation benchmarks:

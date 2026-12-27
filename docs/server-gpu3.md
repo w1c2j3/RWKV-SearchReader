@@ -2,7 +2,7 @@
 
 更新时间：2026-12-26。
 
-当前默认生产架构采用 **RWKV-7 G1N 7.2B（`rwkv7-g1n-7.2b-20261212-ctx65536`）+ SearchReader v3 Ortho-LoRA / NoRA 适配器（[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)，`r=64`）纯续写服务** 配合 **DeepSeek Search & Fetch API**。
+当前默认生产架构采用 **RWKV-7 G1N 7.2B（`rwkv7-g1n-7.2b-20261212-ctx65536`）+ SearchReader v3 NoRA 适配器（[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)，`r=64`）纯续写服务** 配合 **DeepSeek Search & Fetch API**。
 
 系统同时支持 **[`rwkv_lightning_cuda`](https://github.com/Alic-Li/rwkv_lightning_cuda)** 与 **[`irwkv`](https://github.com/rwkv-org/irwkv)** 两套推理后端；既支持在推理机本机运行 SearchReader，也支持通过内置 SSH 端口转发守护进程连接远端推理节点，或通过 Cloudflare Tunnel / Nginx 反向代理提供 HTTPS 流式访问。
 
@@ -20,7 +20,7 @@
 
 ### 1. `rwkv_lightning_cuda` 离线无损合并直接加载（推荐生产模式）
 
-训练完成的 v3 Ortho-LoRA / NoRA 适配器可通过仓库内置的零 PyTorch 流式合并器 `scripts/merge_dsh_nora.py`（内存 `< 400 MiB`，自动下载并校验基座与适配器 SHA-256，与 C++ 逐位一致）或 `rwkv_peft_weight_merge` 合入官方基座 `.pth`，随后由 `--model-path` 直接加载，无需运行时 `adapter_id`：
+训练完成的 v3 NoRA 适配器可通过仓库内置的零 PyTorch 流式合并器 `scripts/merge_dsh_nora.py`（内存 `< 400 MiB`，自动下载并校验基座与适配器 SHA-256，与 C++ 逐位一致）或 `rwkv_peft_weight_merge` 合入官方基座 `.pth`，随后由 `--model-path` 直接加载，无需运行时 `adapter_id`：
 
 ```bash
 # 方式 1：内置零 PyTorch 流式合并（支持 HF_ENDPOINT=https://hf-mirror.com 自动回退）
@@ -32,7 +32,7 @@
 rwkv_peft_weight_merge \
   --method nora \
   --model models/rwkv7-g1n-7.2b-20261212-ctx65536.pth \
-  --adapter adapters/dsh-searchreader-g1n-v3-r64/rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth \
+  --adapter adapters/dsh-searchreader-g1n-v3-r64/rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth \
   --output models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth \
   --threads 24
 ```

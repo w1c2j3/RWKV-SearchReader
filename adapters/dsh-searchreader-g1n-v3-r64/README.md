@@ -1,18 +1,18 @@
-# SearchReader v3 Ortho-LoRA / NoRA Adapter (`dsh-searchreader-g1n-v3-r64`)
+# SearchReader v3 NoRA Adapter (`dsh-searchreader-g1n-v3-r64`)
 
-本目录保存 `RWKV-SearchReader` 针对 **RWKV-7 G1N 7.2B (`ctx65536`)** 训练的 **v3 Ortho-LoRA / NoRA 单文件适配器**元数据、校验指纹、650 题留出评测结果，以及面向 **`rwkv_lightning_cuda`** 与 **`irwkv`** 两套推理引擎的分别部署指南（外部使用者无需自行训练）。
+本目录保存 `RWKV-SearchReader` 针对 **RWKV-7 G1N 7.2B (`ctx65536`)** 训练的 **v3 NoRA 单文件适配器**元数据、校验指纹、650 题留出评测结果，以及面向 **`rwkv_lightning_cuda`** 与 **`irwkv`** 两套推理引擎的分别部署指南（外部使用者无需自行训练）。
 
 ## Hugging Face 官方托管地址（含自动镜像回退）
 
 - **组织模型库**：[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)
-- **适配器直链**：`https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA/resolve/main/rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth`
-- **方法 / 秩 / 覆盖层**：Ortho-LoRA (`r=64`, `α=64`, `scale=1.0`, `lr_a_mult=2.5`, `adam_eps=1e-10`)，100% 兼容标准 NoRA 推理与合模协议，覆盖 32 层全部 192 个线性投影（`att.{receptance,key,value,output}` + `ffn.{key,value}`）
+- **适配器直链**：`https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA/resolve/main/rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth`
+- **方法 / 秩 / 覆盖层**：NoRA (`r=64`, `α=64`, `scale=1.0`)，覆盖 32 层全部 192 个线性投影（`att.{receptance,key,value,output}` + `ffn.{key,value}`）
 - **适配器大小 / SHA256**：`302,121,632` 字节（`288.13 MiB`） / `34b2c0f2a791e8a1173c73c4ce59313893061b79cfec611580e578a22eb503af`
 - **官方基座模型**：[`BlinkDL/rwkv7-g1`](https://huggingface.co/BlinkDL/rwkv7-g1) 中的 `rwkv7-g1n-7.2b-20261212-ctx65536.pth`（SHA256：`af28887bda33f82a7432e0fcdadd63a9c67ff2690936dc967696c9873cece974`）
 
 ## 严格留出 650 题评测摘要（零数据泄露）
 
-| 评测维度 | G1N 7.2B Base | v2 Ortho-LoRA | **v3 Ortho-LoRA (`adapter-final.pth`)** |
+| 评测维度 | G1N 7.2B Base | v2 NoRA | **v3 NoRA (`adapter-final.pth`)** |
 |---|---:|---:|---:|
 | **DSH 路由全集 (594 题)** | 71.72% (105 errs) | 76.09% (20 errs) | **88.89%**（`+17.17 pp`；`@256` 43 截断 / 生产 `@2048+恢复` **0 errs**、严格 `87.37%`） |
 | ├ DSH 单轮路由 (485 题) | 72.99% | 81.65% | **92.78%** |
@@ -46,7 +46,7 @@ RWKV_MODEL_PATH=models/rwkv7-g1n-7.2b-20261212-ctx65536.pth \
 
 curl -fsS -X POST http://127.0.0.1:18430/v1/adapters \
   -H 'Content-Type: application/json' \
-  -d '{"adapter_id":"searchreader-g1n-v3-r64","path":"/abs/path/to/rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth"}'
+  -d '{"adapter_id":"searchreader-g1n-v3-r64","path":"/abs/path/to/rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth"}'
 ```
 
 然后在 `.env.local` 中设置：

@@ -1,7 +1,7 @@
 # DSH-Native NoRA Adapter (`dsh-searchreader-g1l-r32`) [已归档 / Archived]
 
 > [!WARNING]
-> **已归档（Legacy G1L 权重）**：本目录对应的 RWKV-7 G1L `r32` 适配器已被 **RWKV-7 G1N 7.2B (`ctx65536`) SearchReader v3 Ortho-LoRA (`r=64`)** 全面替代。
+> **已归档（Legacy G1L 权重）**：本目录对应的 RWKV-7 G1L `r32` 适配器已被 **RWKV-7 G1N 7.2B (`ctx65536`) SearchReader v3 NoRA (`r=64`)** 全面替代。
 > 仓库默认的 `scripts/setup.sh`、`scripts/merge_dsh_nora.py` 和 `deploy/launch_answer.sh` 现已默认面向 **G1N v3**。
 > 新部署请直接使用 **[`adapters/dsh-searchreader-g1n-v3-r64/README.md`](../dsh-searchreader-g1n-v3-r64/README.md)**（HF：[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)）。
 

@@ -1,13 +1,13 @@
 # RWKV SearchReader
 
-基于 **RWKV-7 G1N 7.2B（`ctx65536` 纯续写）**、**SearchReader v3 Ortho-LoRA / NoRA 检索决策适配器（`r=64`）** 与 **DeepSeek Search & Fetch API** 的智能检索问答与本地文档精读系统，提供网页对话与文档精读界面、`/agents` 执行追踪视图、CLI、同步 / 流式接口以及面向 RWKV Chat 的异步任务队列 API。
+基于 **RWKV-7 G1N 7.2B（`ctx65536` 纯续写）**、**SearchReader v3 NoRA 检索决策适配器（`r=64`）** 与 **DeepSeek Search & Fetch API** 的智能检索问答与本地文档精读系统，提供网页对话与文档精读界面、`/agents` 执行追踪视图、CLI、同步 / 流式接口以及面向 RWKV Chat 的异步任务队列 API。
 
 > **当前远端公开版本说明（v3 稳定版）**：当前 GitHub `main` 分支与 Hugging Face 组织仓库 [`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) 对应经过 650 题严格留出评测与 12 维安全/可靠性审计的 **SearchReader v3** 稳定基线（开箱即用，无需自行训练）。
 
 系统在**不依赖原生 Function Calling** 的前提下，由模型自主判断每轮意图：**翻译/改写/代码/元指令与私有操作边界零检索直答**；**缺少关键指代时先温和澄清**；**确需外部最新事实时并发检索、逐页阅读与证据核验**；上传 Markdown 或 PDF 后优先阅读当前会话文档并在必要时补充联网材料。
 
 ```text
-用户问题与多轮上下文 → RWKV-7 G1N 7.2B + SearchReader v3 Ortho-LoRA (r=64, ctx65536)
+用户问题与多轮上下文 → RWKV-7 G1N 7.2B + SearchReader v3 NoRA (r=64, ctx65536)
                     ├─ 无需联网 / 元指令翻译 / 政策边界 ──▶ 零工具调用直接回答（retrieval_mode=direct）
                     ├─ 缺失关键指代（如未指明的公司/文档）──▶ 温和澄清范围（reader_mode=model-clarification）
                     └─ 需要外部最新事实 ──▶ 并发 web_search / 直链 web_fetch（DeepSeek / Tavily / SearXNG）
@@ -21,16 +21,16 @@
 
 ## 官方权重与 650 题严格留出评测
 
-训练完成的单文件 Ortho-LoRA / NoRA v3 适配器已公开托管于 Hugging Face 组织仓库 **[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)**（100% 兼容标准 NoRA 推理与离线合模，外部使用者**无需重新训练**）：
+训练完成的单文件 NoRA v3 适配器已公开托管于 Hugging Face 组织仓库 **[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)**（外部使用者**无需重新训练**）：
 
 | 资产 | 文件名 | 大小 | SHA-256 |
 |---|---|---:|---|
 | **官方基座模型** | [`BlinkDL/rwkv7-g1`](https://huggingface.co/BlinkDL/rwkv7-g1) / `rwkv7-g1n-7.2b-20261212-ctx65536.pth` | `13.41 GiB` | `af28887bda33f82a7432e0fcdadd63a9c67ff2690936dc967696c9873cece974` |
-| **v3 NoRA 适配器** | [`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) / `rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth` | `288.13 MiB` | `34b2c0f2a791e8a1173c73c4ce59313893061b79cfec611580e578a22eb503af` |
+| **v3 NoRA 适配器** | [`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) / `rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth` | `288.13 MiB` | `34b2c0f2a791e8a1173c73c4ce59313893061b79cfec611580e578a22eb503af` |
 
 在 **650 条严格留出（零数据泄露）** 的综合测试集上（覆盖 8 个单/多轮路由测试集 594 题、Pipeline `plan_research` 485 题、6 类政策边界拒搜 20 题、零样本对抗/行为测试 32 题及流式端到端链路 4 题），v3 适配器表现如下：
 
-| 评测维度 | G1N 7.2B Base | v2 Ortho-LoRA | **v3 Ortho-LoRA (Final)** | 相对 Base 提升 |
+| 评测维度 | G1N 7.2B Base | v2 NoRA | **v3 NoRA (Final)** | 相对 Base 提升 |
 |---|---:|---:|---:|---:|
 | **DSH 路由全集 (594 题)** | 71.72% (105 errs) | 76.09% (20 errs) | **88.89%**（F1 `0.8904`；`@256` 43 截断 / 生产 `@2048+恢复` **0 errs**、严格 `87.37%`） | **+17.17 pp** |
 | ├ DSH 单轮路由 (485 题) | 72.99% | 81.65% | **92.78%**（`@2048+恢复` 严格 `91.55%`） | **+19.79 pp** |
@@ -88,7 +88,7 @@ DEEPSEEK_API_KEY=sk-your-deepseek-key bash scripts/setup.sh
 ```bash
 rwkv_peft_weight_merge --method nora \
   --model models/rwkv7-g1n-7.2b-20261212-ctx65536.pth \
-  --adapter adapters/dsh-searchreader-g1n-v3-r64/rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth \
+  --adapter adapters/dsh-searchreader-g1n-v3-r64/rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth \
   --output models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth \
   --threads 24
 ```
@@ -105,7 +105,7 @@ bash deploy/launch_answer.sh
 
 #### 方式 A2：不合模，动态热加载单文件 NoRA 适配器
 
-如果你已在 `rwkv_lighting_cuda` 上常驻官方 BF16 基座 `rwkv7-g1n-7.2b-20261212-ctx65536.pth`（或同底座 W8A16 量化权重 `.w8a16` / `.rwkvq`），也可以通过 Lightning 的 `POST /v1/adapters` 接口直接热挂载单文件 `rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth`。
+如果你已在 `rwkv_lighting_cuda` 上常驻官方 BF16 基座 `rwkv7-g1n-7.2b-20261212-ctx65536.pth`（或同底座 W8A16 量化权重 `.w8a16` / `.rwkvq`），也可以通过 Lightning 的 `POST /v1/adapters` 接口直接热挂载单文件 `rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth`。
 
 > [!IMPORTANT]
 > v3 `r=64` 适配器占用 `288 MiB`，超过 `rwkv_lighting_cuda` 默认的 `128 MiB` 锁页暂存预算，启动推理服务时**必须设置 `RWKV_ADAPTER_STAGING_MIB=512`**（若在 ROCm `gfx90a` 上开启 `RWKV_HIP_PACK64=1` 则设为 `1024`；若同一实例并发挂载 2 个及以上 `r=64` 适配器，建议同时设置 `RWKV_ADAPTER_GPU_MIB=1024`），否则首次推理将返回 `HTTP 400 (adapter exceeds pinned staging budget)`。
@@ -119,7 +119,7 @@ RWKV_MODEL_PATH=models/rwkv7-g1n-7.2b-20261212-ctx65536.pth \
 # 2. 通过 /v1/adapters 注册单文件 NoRA 适配器（path 需为服务端可见的绝对路径）
 curl -fsS -X POST http://127.0.0.1:18430/v1/adapters \
   -H 'Content-Type: application/json' \
-  -d '{"adapter_id":"searchreader-g1n-v3-r64","path":"/abs/path/to/rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth"}'
+  -d '{"adapter_id":"searchreader-g1n-v3-r64","path":"/abs/path/to/rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth"}'
 ```
 
 并在 `.env.local` 中绑定适配器 ID（使用 `lightning` 协议确保 `/v1/batch/completions` 全链路携带 `adapter_id`）：
@@ -158,7 +158,7 @@ SEARCH_READER_ROUTER_PROTOCOL=lightning
 # 方式 2：若已编译 rwkv_peft_weight_merge，可直接 C++ 多线程合模
 rwkv_peft_weight_merge --method nora \
   --model models/rwkv7-g1n-7.2b-20261212-ctx65536.pth \
-  --adapter adapters/dsh-searchreader-g1n-v3-r64/rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth \
+  --adapter adapters/dsh-searchreader-g1n-v3-r64/rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth \
   --output models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth \
   --threads 24
 ```
@@ -243,7 +243,7 @@ SEARCH_READER_ROUTER_MODEL=rwkv7-g1n-7.2b-searchreader-v3-merged
 
 ---
 
-## 训练复现（v3 数据集与 4 卡 Ortho-LoRA）
+## 训练复现（v3 数据集与 4 卡 NoRA）
 
 如需自行复现或定制微调，本仓库已包含完整的 v3 均衡数据集构建脚本 [scripts/build_dsh_g1n_v2_dataset.py](scripts/build_dsh_g1n_v2_dataset.py)：
 
@@ -258,11 +258,11 @@ rwkv_nora_tune_dp \
   --vocab models/rwkv_vocab_v20230424.txt \
   --data data/dsh-searchreader-g1n-v3/train.jsonl \
   --eval-data data/dsh-searchreader-g1n-v3/val.jsonl \
-  --output runs/g1n-7.2b-dsh-sr-v3-ortho-r64 \
+  --output runs/g1n-7.2b-dsh-sr-v3-nora-r64 \
   --devices 0,1,2,3 --dp-partition packed_cost_v1 --dp-profile \
   --rank 64 --alpha 64 --targets all \
-  --lora-init ortho --nora-fast-bf16 --gemm-mode auto \
-  --lr 1.2e-4 --lr-final 1e-5 --lr-a-mult 2.5 --adam-eps 1e-10 \
+  --nora-fast-bf16 --gemm-mode auto \
+  --lr 1.2e-4 --lr-final 1e-5 \
   --lr-schedule cosine --warmup-steps 30 --weight-decay 0.01 \
   --max-grad-norm 1.0 --grad-spike-factor 5.0 --grad-spike-mode damp \
   --ctx 20480 --chunk 2048 --batch-size 16 --micro-bsz 4 \
@@ -315,7 +315,7 @@ uv run rwkv-search-reader-pdf-eval --help
 
 ## 文档索引
 
-- [SearchReader v3 Ortho-LoRA / NoRA 权重说明（G1N 7.2B）](adapters/dsh-searchreader-g1n-v3-r64/README.md)：Hugging Face 托管地址、SHA-256 校验、650 题基准与 `rwkv_lightning_cuda` / `irwkv` 分别部署指南。
+- [SearchReader v3 NoRA 权重说明（G1N 7.2B）](adapters/dsh-searchreader-g1n-v3-r64/README.md)：Hugging Face 托管地址、SHA-256 校验、650 题基准与 `rwkv_lightning_cuda` / `irwkv` 分别部署指南。
 - [历史 G1L NoRA 权重说明（归档）](adapters/dsh-searchreader-g1l-r32/README.md)：早期 RWKV-7 G1L `r32` 适配器归档说明。
 - [纯续写提示词规范](PROMPTS.md)：各阶段纯续写边界与输入输出协议。
 - [API 使用说明](docs/API-使用说明.md)：RWKV Chat 接入流程、请求响应与 SSE 流式示例。

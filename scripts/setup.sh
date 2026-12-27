@@ -5,7 +5,7 @@ set -euo pipefail
 #   1. Installs/syncs Python environment (`uv sync --dev` or `.venv` pip fallback)
 #   2. Optionally fetches prebuilt `rwkv_lighting_cuda` Linux x86_64 bundle if missing
 #   3. Auto-downloads RWKV-7 G1N 7.2B base checkpoint (`BlinkDL/rwkv7-g1`) +
-#      trained SearchReader v3 Ortho-LoRA / NoRA adapter (`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`)
+#      trained SearchReader v3 NoRA adapter (`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`)
 #      with automatic `hf-mirror.com` fallback & resume, then offline-merges all 192
 #      NoRA matrices into `models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth` (zero PyTorch needed)
 #   4. Generates `.env.local` (`chmod 600`) matched to local GPU count & merged weights
@@ -239,7 +239,7 @@ PY
 fi
 
 if [[ "${SKIP_WEIGHTS}" -eq 0 ]]; then
-  echo "==> [4/4] Downloading & offline-merging RWKV-7 G1N 7.2B + SearchReader v3 Ortho-LoRA/NoRA weights..."
+  echo "==> [4/4] Downloading & offline-merging RWKV-7 G1N 7.2B + SearchReader v3 NoRA weights..."
   MERGE_ARGS=()
   if [[ "${CLEANUP_BASE}" -eq 1 ]]; then
     MERGE_ARGS+=(--cleanup-base)
