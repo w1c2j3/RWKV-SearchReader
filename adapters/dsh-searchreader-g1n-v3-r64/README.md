@@ -34,10 +34,10 @@ bash deploy/launch_answer.sh
 
 > 若本机已安装 `rwkv_peft_weight_merge`，会自动调用 C++ 多线程合并；未安装或无 PyTorch 时自动启用内置纯 `numpy` 行分块流式 ZIP64 合并器（内存 `< 400 MiB`，与 C++ 合模在 64.4 亿权重上逐位一致）。
 
-### 方式 A2：动态热加载单文件 NoRA 适配器（免合模）
+### 方式 A2：动态热加载单文件 NoRA 适配器（免合模，兼容 BF16 `.pth` 与 W8A16 `.w8a16` / `.rwkvq`）
 
 > [!IMPORTANT]
-> v3 `r=64` 适配器占用 `288 MiB`，启动 `rwkv_lighting_cuda` 时**必须设置 `RWKV_ADAPTER_STAGING_MIB=512`**（默认值 `128 MiB` 会导致首次推理返回 HTTP 400）。
+> v3 `r=64` 适配器占用 `288 MiB`，启动 `rwkv_lighting_cuda` 时**必须设置 `RWKV_ADAPTER_STAGING_MIB=512`**（默认值 `128 MiB` 会导致首次推理返回 `HTTP 400: adapter exceeds pinned staging budget`；若在 ROCm `gfx90a` 上开启 `RWKV_HIP_PACK64=1` 请设为 `1024`，若同一实例并发热挂载多个 `r=64` 适配器请同时设置 `RWKV_ADAPTER_GPU_MIB=1024`）。
 
 ```bash
 RWKV_ADAPTER_STAGING_MIB=512 \

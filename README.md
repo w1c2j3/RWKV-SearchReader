@@ -1,6 +1,8 @@
 # RWKV SearchReader
 
-基于 **RWKV-7 G1N 7.2B（`ctx65536` 纯续写）**、**Ortho-LoRA / NoRA v3 检索决策适配器** 与 **DeepSeek Search & Fetch API** 的智能检索问答与本地文档阅读系统，提供网页聊天界面（含 `/agents` 并行观测台）、CLI、同步 / 流式接口以及面向 RWKV Chat 的异步任务队列 API。
+基于 **RWKV-7 G1N 7.2B（`ctx65536` 纯续写）**、**SearchReader v3 Ortho-LoRA / NoRA 检索决策适配器（`r=64`）** 与 **DeepSeek Search & Fetch API** 的智能检索问答与本地文档精读系统，提供网页对话与文档精读界面、`/agents` 执行追踪视图、CLI、同步 / 流式接口以及面向 RWKV Chat 的异步任务队列 API。
+
+> **当前远端公开版本说明（v3 稳定版）**：当前 GitHub `main` 分支与 Hugging Face 组织仓库 [`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) 对应经过 650 题严格留出评测与 12 维安全/可靠性审计的 **SearchReader v3** 稳定基线（开箱即用，无需自行训练）。
 
 系统在**不依赖原生 Function Calling** 的前提下，由模型自主判断每轮意图：**翻译/改写/代码/元指令与私有操作边界零检索直答**；**缺少关键指代时先温和澄清**；**确需外部最新事实时并发检索、逐页阅读与证据核验**；上传 Markdown 或 PDF 后优先阅读当前会话文档并在必要时补充联网材料。
 
@@ -103,10 +105,10 @@ bash deploy/launch_answer.sh
 
 #### 方式 A2：不合模，动态热加载单文件 NoRA 适配器
 
-如果你已在 `rwkv_lighting_cuda` 上常驻官方 BF16 基座 `rwkv7-g1n-7.2b-20261212-ctx65536.pth`（或同底座 W8A16 `.rwkvq` 量化权重），也可以通过 Lightning 的 `/v1/adapters` 接口直接热挂载单文件 `rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth`。
+如果你已在 `rwkv_lighting_cuda` 上常驻官方 BF16 基座 `rwkv7-g1n-7.2b-20261212-ctx65536.pth`（或同底座 W8A16 量化权重 `.w8a16` / `.rwkvq`），也可以通过 Lightning 的 `POST /v1/adapters` 接口直接热挂载单文件 `rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth`。
 
 > [!IMPORTANT]
-> v3 `r=64` 适配器占用 `288 MiB`，超过 `rwkv_lighting_cuda` 默认的 `128 MiB` 暂存预算，启动推理服务时**必须设置 `RWKV_ADAPTER_STAGING_MIB=512`**，否则首次推理将返回 `HTTP 400 (adapter exceeds pinned staging budget)`。
+> v3 `r=64` 适配器占用 `288 MiB`，超过 `rwkv_lighting_cuda` 默认的 `128 MiB` 锁页暂存预算，启动推理服务时**必须设置 `RWKV_ADAPTER_STAGING_MIB=512`**（若在 ROCm `gfx90a` 上开启 `RWKV_HIP_PACK64=1` 则设为 `1024`；若同一实例并发挂载 2 个及以上 `r=64` 适配器，建议同时设置 `RWKV_ADAPTER_GPU_MIB=1024`），否则首次推理将返回 `HTTP 400 (adapter exceeds pinned staging budget)`。
 
 ```bash
 # 1. 以官方未合并基座 + 512 MiB 适配器暂存预算启动 rwkv_lighting_cuda
@@ -232,11 +234,11 @@ SEARCH_READER_ROUTER_MODEL=rwkv7-g1n-7.2b-searchreader-v3-merged
   - `SEARCH_READER_EXECUTION_MODE=pipeline`：Plan B 三路意图决策（`direct` 免检索直答 / `clarify` 缺失指代温和澄清 / `search` 多查询并发分治阅读与证据核验），内置缺失指代守卫与 OpenAI 兼容流式采样参数自动降级（彻底消除非 Lightning 兼容后端的 `HTTP 400`）。
   - `SEARCH_READER_EXECUTION_MODE=pi_agent`：保留 `rwkv-pi-xml-continuation-v3` `<tool_call>` 工具循环支持。
 - **DeepSeek Search & Fetch API（兼容 Tavily / wigolo / SearXNG）**：默认接入 DeepSeek `/v1/tools/search`（并发多查询、权威度与重排分加权、时效性重排）与 `/v1/tools/fetch`（直链转 Markdown），只需切换 `SEARCH_READER_SEARCH_PROVIDER` 即可无缝切换其它检索后端。
-- **升级后的网页前端与并行观测台**：
-  - 顶栏实时显示当前运行模式与检索后端徽章（如 `DSH · deepseek` / `Pipeline · deepseek`）及模型/上下文窗口悬浮信息；
-  - 每条回答显式标注路由徽章（**`直接回答 · 免检索`** / **`联网核验 · N 个来源`** / **`本地文档阅读 · N 个片段`** / **`范围澄清`**）；
-  - 免检索直答与范围澄清完成后自动收起过程折叠卡片并切换对应标题（`思考与直答过程` / `范围确认过程`），同时支持实时流式思考块与 `[S1]` / `【S1】` 引用角标一键定位原文摘录卡片；
-  - 内置 `/agents` 并行执行观测台，可视化每个规划/阅读/审核/总结节点的实时状态与并发峰值。
+- **简洁克制的网页界面与 `/agents` 执行追踪**：
+  - 统一采用 **SearchReader by RWKV** 品牌与清爽排版，顶栏通过 `服务就绪` 状态悬浮提示当前模型、检索源与上下文窗口，不堆砌内部协议缩写；
+  - 每条回答显式标注路由来源属性（免检索直答、联网核验来源数、本地文档片段数或范围澄清）；
+  - 按真实任务路径自动切换过程折叠标题（`联网检索与阅读过程` / `文档阅读过程` / `思考与直答过程` / `范围确认过程`），免检索直答与澄清完成后自动收起过程卡片，支持实时流式思考块与 `[S1]` / `【S1】` 引用角标一键定位原文摘录卡片；
+  - 内置 `/agents` **执行追踪**页面，实时可视化从意图规划、联网检索、来源阅读到生成回答的真实调用节点与并发峰值。
 - **开箱即用的会话文档阅读（Markdown / PDF）**：网页输入框 `＋` 按钮支持上传 `.md`、`.markdown` 和 `.pdf`（内置轻量高速 `pypdfium2`，可选 `--extra pdf` 启用 `pymupdf4llm` / `docling`），支持跨文档对比与全篇阅读模式。
 
 ---

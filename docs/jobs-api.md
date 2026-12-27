@@ -1,6 +1,6 @@
 # 异步问答 API 与单机部署
 
-接口使用以 [API-使用说明.md](API-使用说明.md) 为准。当前生产支持原生后台 `deploy/supervise.py` 守护进程（含可选 `deploy/forward_ssh.py` 远端 G1L 多卡端口转发）以及 Docker Compose 容器化部署。原生部署也可通过 `SEARCH_READER_ROUTER_LAUNCH_SCRIPT` 与 `SEARCH_READER_ANSWER_LAUNCH_SCRIPT` 在本机直接拉起 `rwkv_lighting_cuda` 纯续写实例。
+接口使用以 [API-使用说明.md](API-使用说明.md) 为准。当前生产支持原生后台 `deploy/supervise.py` 守护进程（含可选 `deploy/forward_ssh.py` 远端 RWKV-7 G1N 7.2B 多卡端口转发，兼容 `rwkv_lightning_cuda` 与 `irwkv`）以及 Docker Compose 容器化部署。原生部署也可通过 `SEARCH_READER_ROUTER_LAUNCH_SCRIPT` 与 `SEARCH_READER_ANSWER_LAUNCH_SCRIPT` 在本机直接拉起纯续写推理实例。
 
 ## Docker Compose 启动
 
@@ -16,7 +16,7 @@ docker compose logs -f worker
 
 入口为 `127.0.0.1:8790`，由服务器已有 HTTPS 反向代理转发至此。未配置域名、证书时不会直接暴露公网端口。容器内 `127.0.0.1` 指向容器自身，请配置实际模型服务地址。数据保存在 Compose 的 `data` 卷，不要使用 `down -v` 删除持久数据。
 
-API 与 worker 必须共享同一个本地 SQLite 文件；不支持跨服务器共享数据库文件。一个数据库只允许一个 supervisor，通过文件锁保证。`SEARCH_READER_JOB_CONCURRENCY` 默认 1（多卡 G1L 推荐在 `.env.server` 设为 `2`），支持 1–4；每个任务内部仍有阅读并发，先压测再提高。当前网页和同步接口不经过任务队列，部署网关只开放 `/v1/search/decision`、`/v1/jobs`、`/v1/jobs/{id}`、`/v1/jobs/{id}/events` 和 `/healthz`。不要额外将 API 容器端口直接公开。
+API 与 worker 必须共享同一个本地 SQLite 文件；不支持跨服务器共享数据库文件。一个数据库只允许一个 supervisor，通过文件锁保证。`SEARCH_READER_JOB_CONCURRENCY` 代码默认 1（多卡 G1N 7.2B 部署推荐在 `.env.server` 设为 `4`，见 `deploy/env.server.example`），支持 1–4；每个任务内部仍有阅读并发，先压测再提高。当前网页和同步接口不经过任务队列，部署网关只开放 `/v1/search/decision`、`/v1/jobs`、`/v1/jobs/{id}`、`/v1/jobs/{id}/events` 和 `/healthz`。不要额外将 API 容器端口直接公开。
 
 本地开发可在配置环境变量后分别运行：
 

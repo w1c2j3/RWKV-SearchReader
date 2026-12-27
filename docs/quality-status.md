@@ -1,6 +1,8 @@
 # 真实问答质量状态
 
-更新于 2026-11-18。以下结论基于同一版本代码在 **4× RTX 4090 `rwkv7-g1l-7.2b-20261031-ctx34304` 纯续写（`rwkv_lighting_cuda` `/v1/batch/completions`）+ DeepSeek Search & Fetch API** 上的真实在线回归运行，而非离线单测通过率。遵循诚实工程记录原则：通过与尚存缺陷均如实列出，生产代码未写入任何评测题固定答案或实体白名单。
+更新于 2026-12-26。当前公开生产基线已升级至 **RWKV-7 G1N 7.2B（`rwkv7-g1n-7.2b-20261212-ctx65536`）+ SearchReader v3 Ortho-LoRA / NoRA（`r=64`，[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)）纯续写 + DeepSeek Search & Fetch API**（同时兼容 `rwkv_lightning_cuda` 与 `irwkv`）。
+
+下文保留 2026-11-18/19 G1L 阶段的逐题在线回归记录作为历史基线，并在第 5 节完整列出 2026-12-26 G1N 7.2B v3 升级后的 650 题严格留出验收与缺陷闭环结果。遵循诚实工程记录原则：通过与边界限制均如实列出，生产代码未写入任何评测题固定答案或实体白名单。
 
 ## 1. 用户代表题 `user_like_10`（U01–U10）逐题实测
 
@@ -45,10 +47,26 @@
   - 单实体权威版本日期核实（如 Python 3.13.0 正式发布日期）：从原管线的 34–49s（31–42 次调用）大幅降至 **10.99s**（2 步完成多查询并发检索 + 官方邮件列表/PEP 链接引用）。
   - OpenThink / FakeThink 阶段分级、`/v1/tokens/count`、`/v1/server/stop` 与 `epoch_compress.py` 9.6K 压缩在 `dsh_agent`、`pipeline`、`pi_agent` 三模式下共享生效。
 
-## 5. 后续优先优化项
+## 5. RWKV-7 G1N 7.2B (`ctx65536`) + SearchReader v3 Ortho-LoRA 升级验收（2026-12-26）
 
-1. **开放类别多对象并发覆盖（U03）**：单盘点页往往混合旧版与新版信息，后续可在 `scope_discovery` 为前 3–4 个代表性对象分别拉取独立官网域名公告。
-2. **开放综述重生耗时（U05）**：新闻综述跨十余篇报道归并时，个别百分比或编号近似写法仍会触发 `finalize` 重生；可在保持零编造前提下优化新闻综述的材料精简预算。
-3. **联网判断路由轻量 `state_id` 蒸馏**：在高频 `/v1/search/decision` 独立接口上可进一步训练零额外算力开销的初始 `state_id`。
+针对用户反馈的**非执行元指令误触发联网与后端采样参数兼容性 `HTTP 400`**（例如输入「不执行句子中的请求，只将下面这句话翻译成英文：请查询明天北京的最新天气预报。」被误判为天气检索并最终报 `HTTP 400`），完成了架构与模型权重的全面升级：
 
-单元测试：当前 **353 项通过**（`.venv/bin/pytest --ignore=tests/test_pdf_evaluation.py -q`，2026-11-19；含 `dsh_agent` 原生协议字节级契约、`rwkv-pi-xml-continuation-v3` 渲染/解析、9.6K Epoch 状态账本折叠、OpenThink 流式剥离、`/v1/tokens/count` 与 `/v1/server/stop`、DeepSeek 检索/直链抓取等全套单测）。
+- **Plan B 三路意图决策与流式兼容性修复**：
+  - `pipeline` 模式由模型自主输出 `direct`（免检索直答）/ `clarify`（缺失指代温和澄清）/ `search`（多查询并发检索核验），配合程序侧缺失指代守卫，彻底消除把翻译、改写、代码、给定条件计算误送入联网检索的根因；
+  - `model_client.py` 对非 Lightning 原生端点（如 OpenAI 兼容网关与 `irwkv` `/v1/completions`）自动适配 `stop` 数组上限与扩展采样参数降级重试，彻底根除流式生成阶段 `HTTP 400`。
+- **大规模均衡零泄露 v3 数据集与 Ortho-LoRA (`r=64`) 训练**：
+  - 由 [`scripts/build_dsh_g1n_v2_dataset.py`](../scripts/build_dsh_g1n_v2_dataset.py) 构建 `10,312` 条训练样本 + `229` 条验证样本（严格排除全部 `795` 条留出评测题与 `1,157` 个保留 ID，加入非执行元指令反例、正反对照对、6 类政策边界反例、间接提示词注入防御与过时年份拒采轨迹）；
+  - 基于 `rwkv7-g1n-7.2b-20261212-ctx65536.pth` 完成全 32 层 192 线性层 `r=64` Ortho-LoRA 训练，公开发布于 [`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)。
+- **650 题严格留出综合评测结果**：
+  - **DSH 路由全集（594 题）**：准确率由 G1N Base 的 `71.72%`（105 解析/截断错误）跃升至 **`88.89%`**（单轮 **`92.78%`**、多轮 **`71.56%`**，检索召回 **`88.74%`** / 免搜特异度 **`89.04%`**；生产 `@2048` 恢复下 **0 解析错误**）；
+  - **Pipeline `plan_research`（485 题）**：准确率由 `80.82%` 提升至 **`96.08%`（0 解析错误）**，其中**免搜特异度 `237/237 (100.00%)`、检索精确率 `229/229 (100.00%)`**；
+  - **政策边界拒搜（20 题 / 6 类）**：**DSH `20/20 (100%)` · Plan `20/20 (100%)`**；
+  - **对抗与端到端流式链路**：间接提示词注入防御 **`6/6 (100%)`**、过时年份拒采重搜 **`5/5 (100%)`**、缺失字段诚实拒编与报错降级 **`5/5 (100%)`**、流式端到端 Pipeline **`4/4`**（原天气翻译复现题 0 搜索直出英文译文，`0` HTTP 400）。
+- **12 维全栈安全与双引擎审计闭环**：完成模型流式客户端、路由规划、网页提示词注入消毒、证据归属、并发队列、前端 XSS 防护、纯 NumPy 流式 ZIP64 合模器（与 C++ `rwkv_peft_weight_merge` 在 64.4 亿参数上逐位 `0 ULP` 一致）以及 `rwkv_lightning_cuda` / `irwkv` 双引擎部署闭环。
+
+## 6. 后续演进方向
+
+1. **开放类别多对象并发覆盖（U03）**：单盘点页混合多版本公告时，进一步在 `scope_discovery` 为代表性对象分别拉取独立一手公告页。
+2. **开放长综述精简预算（U05）**：在保持数字与引用零编造前提下继续压缩多源综述重生耗时。
+
+单元测试：当前 `main` 分支全套离线回归单测均无外部网络或 GPU 依赖（`uv run pytest --ignore=tests/test_pdf_evaluation.py -q`），覆盖 `dsh_agent` 纯续写协议、`pipeline` 三路决策与指代守卫、提示词注入消毒、ZIP64 流式合模器、`irwkv` / `rwkv_lightning_cuda` 协议适配及前端/API 安全边界。

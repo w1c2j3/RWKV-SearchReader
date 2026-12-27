@@ -1,49 +1,57 @@
-# 服务器部署、NoRA 挂载与公网转发架构
+# 服务器部署、NoRA 合模/热挂载与公网转发架构
 
-更新时间：2026-11-19。
+更新时间：2026-12-26。
 
-当前默认生产架构采用 **4× NVIDIA RTX 4090 上的 RWKV-7 G1L + DSH 原生 NoRA 离线合并权重（`rwkv7-g1l-7.2b-dsh-r32-merged.pth`）纯续写服务（`rwkv_lighting_cuda`）** 配合 **DeepSeek Search & Fetch API**。既支持在推理机本机运行 SearchReader，也支持通过内置 SSH 端口转发守护进程连接远端内网推理机，并支持通过 Cloudflare Quick Tunnel 一键暴露 HTTPS 公网测试入口。
+当前默认生产架构采用 **RWKV-7 G1N 7.2B（`rwkv7-g1n-7.2b-20261212-ctx65536`）+ SearchReader v3 Ortho-LoRA / NoRA 适配器（[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)，`r=64`）纯续写服务** 配合 **DeepSeek Search & Fetch API**。
+
+系统同时支持 **[`rwkv_lightning_cuda`](https://github.com/Alic-Li/rwkv_lightning_cuda)** 与 **[`irwkv`](https://github.com/rwkv-org/irwkv)** 两套推理后端；既支持在推理机本机运行 SearchReader，也支持通过内置 SSH 端口转发守护进程连接远端推理节点，或通过 Cloudflare Tunnel / Nginx 反向代理提供 HTTPS 流式访问。
 
 ## 进程与端口拓扑
 
 | 进程 | 监听/转发地址 | 用途 |
 | --- | --- | --- |
 | `forward_ssh.py`（可选） | 本机 `127.0.0.1:18430..18433` → 远端 `172.17.0.1:18430..18433` | 标准库 PTY SSH 端口转发，带文件锁与断线自动重连 |
-| G1L GPU 0..3（`rwkv_lighting_cuda`） | `18430`、`18431`、`18432`、`18433` | 直接加载 W8A16 合并模型 `rwkv7-g1l-7.2b-dsh-r32-merged-w8a16.rwkvq`（`--cmix-sparse off --decode-batch-size 256`，4 卡共 1,024 并发槽位） |
-| `rwkv-search-reader-api`（`uvicorn`） | `0.0.0.0:8790`（或异步队列版 `job_api` `0.0.0.0:8791`） | 网页聊天 UI、实时 `delta` 流式问答、联网路由判断与异步任务 |
-| `cloudflared`（可选公网联调） | `https://*.trycloudflare.com` → `http://127.0.0.1:8790` | Cloudflare 免费免域名 HTTPS 公网隧道转发（自动支持 SSE 流式输出） |
-| `worker`（异步队列可选） | 无监听端口 | 领取并执行 SQLite 任务队列（多卡推荐 `SEARCH_READER_JOB_CONCURRENCY=2`） |
+| G1N 7.2B GPU 0..3（`rwkv_lighting_cuda` 或 `irwkv`） | `18430`、`18431`、`18432`、`18433` | 加载离线合并权重 `rwkv7-g1n-7.2b-searchreader-v3-merged.pth`（或 W8A16 量化 `.w8a16` / `.rwkvq`，或动态热挂载 NoRA 适配器） |
+| `rwkv-search-reader-api`（`uvicorn`） | `0.0.0.0:8790`（或异步队列版 `job_api` `0.0.0.0:8791`） | 网页界面、`/agents` 执行追踪、实时 `delta` 流式问答、联网路由判断与异步任务 |
+| `cloudflared`（可选公网联调） | `https://*.trycloudflare.com` → `http://127.0.0.1:8790` | Cloudflare 免证书 HTTPS 公网隧道转发（原生支持 SSE 流式输出） |
+| `worker`（异步队列可选） | 无监听端口 | 领取并执行 SQLite 任务队列（多卡推荐 `SEARCH_READER_JOB_CONCURRENCY=4`） |
 
-## 直接加载离线合并权重（推荐）vs 动态 NoRA 挂载
+## 推理后端部署模式对比
 
-### 1. 离线合并直接加载（推荐生产模式，单流速度翻倍 `79.1 tok/s`）
-训练完成的 NoRA 适配器可通过 `rwkv_peft_weight_merge`（纯 CPU 无损合并 `W' = W + scale * B @ A`，自动校验基座 SHA256 与张量数）直接合入基座 `.pth` 后由 `--model-path` 直接加载，无需运行时 `adapter_id`：
+### 1. `rwkv_lightning_cuda` 离线无损合并直接加载（推荐生产模式）
+
+训练完成的 v3 Ortho-LoRA / NoRA 适配器可通过仓库内置的零 PyTorch 流式合并器 `scripts/merge_dsh_nora.py`（内存 `< 400 MiB`，自动下载并校验基座与适配器 SHA-256，与 C++ 逐位一致）或 `rwkv_peft_weight_merge` 合入官方基座 `.pth`，随后由 `--model-path` 直接加载，无需运行时 `adapter_id`：
 
 ```bash
+# 方式 1：内置零 PyTorch 流式合并（支持 HF_ENDPOINT=https://hf-mirror.com 自动回退）
+.venv/bin/python scripts/merge_dsh_nora.py \
+  --base-model models/rwkv7-g1n-7.2b-20261212-ctx65536.pth \
+  --output models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth
+
+# 方式 2：C++ 多线程合并
 rwkv_peft_weight_merge \
   --method nora \
-  --model models/rwkv7-g1l-7.2b-20261031-ctx34304.pth \
-  --adapter adapters/dsh-searchreader-g1l-r32/dsh-searchreader-g1l-r32-adapter.pth \
-  --output /dev/shm/rwkv7-g1l-7.2b-dsh-r32-merged.pth \
-  --threads 16
+  --model models/rwkv7-g1n-7.2b-20261212-ctx65536.pth \
+  --adapter adapters/dsh-searchreader-g1n-v3-r64/rwkv7-g1n-7.2b-searchreader-v3-ortho-r64-adapter.pth \
+  --output models/rwkv7-g1n-7.2b-searchreader-v3-merged.pth \
+  --threads 24
 ```
 
-直接加载合并 `.pth` 的优势：
-- **零运行时旁路开销**：消除每步 192 个 `rank=32` 旁路矩阵投影与 PCIe H2D 暂存开销，在保持 G1L 精确模式 `--cmix-sparse off` 的前提下，单请求解码速度从动态挂载的 **`39.4 tok/s`（`25.39 ms/tok`）** 提升至 **`78.1 tok/s`（`12.80 ms/tok`）**（提速 **1.98×**）。
-- **高并发连续批处理（4× RTX 4090 满载压测）**：转为 `7.2 GB` 的 W8A16 `.rwkvq` 后，每张 24GB 4090 开启 `--decode-batch-size 256`（单卡显存占用约 `18.0 GiB`，预留 `6.2 GiB` PrefillQueue，4 卡合计 **1,024 路活跃连续批处理槽位**；由于 RWKV-7 为恒定状态大小 RNN，每路并发仅占 ~34 MB 显存，不随上下文增长膨胀）：
-  - **4 并发**：总吞吐 **`295.7 tok/s`**（单用户 `74.7 tok/s`）
-  - **32 并发（单张 4090）**：单卡吞吐 **`1,346.0 tok/s`**
-  - **64 并发（4× 4090）**：总吞吐 **`3,182.4 tok/s`**（128 token 平均耗时仅 `2.54s`）
-  - **128 / 256 并发（4× 4090 满载）**：总吞吐高达 **`5,608.2 tok/s`**（128 并发平均耗时 `2.83s`，256 并发同时输出 32,768 token 总墙钟耗时仅 `5.85s`）
-- **API 与连接池满配**：`SEARCH_READER_API_MAX_CONCURRENT_REQUESTS` 默认提升至 `256`（上限 `2048`），HTTP 连接池扩容至 `256`，AnyIO 线程池扩容至 `512`，建议直接将 `rwkv-search-reader-api` 与 `cloudflared` 同机部署在推理机上直连 `172.17.0.1:18430..18433` 以消除跨机 SSH 隧道开销。
-- **会话亲和 Prefix Cache**：`dsh_agent` 自动将同一请求的多步续写固定在同一空闲 GPU 并携带 `x-rwkv-session-id`，命中增量状态缓存，避免每轮重复重算历史前缀。
-- **磁盘空间友好**：当根分区余量紧张时，可直接将合并后的 `.pth` 输出到内存盘 `/dev/shm/`（注意主机重启后需重新执行上面约 15 秒的 CPU 合并命令，或清理磁盘后落盘保存）。
+直接加载离线合并权重的工程优势：
+- **零运行时旁路投影开销**：消除每步 192 个 `rank=64` 旁路矩阵投影与 PCIe H2D 暂存开销，单流解码吞吐接近底座满速，亦可进一步量化为 W8A16（`.w8a16` / `.rwkvq`）在 24 GB 显卡上开启高并发连续批处理（RWKV-7 为恒定状态大小 RNN，每路并发状态开销恒定，不随上下文增长膨胀）。
+- **会话亲和 Prefix Cache**：`dsh_agent` 自动将同一会话请求固定在同一推理实例并携带 `x-rwkv-session-id`，结合 Append-Only Epoch 状态账本压缩，高命中率复用增量状态缓存。
+- **磁盘空间友好**：当根分区余量紧张时，支持追加 `bash scripts/setup.sh --cleanup-base` 在合模校验通过后删除未合并基座副本，或将合并输出写至大容量挂载盘 / `/dev/shm/`。
 
-### 2. 动态 NoRA 热挂载（适合多适配器 A/B 实验）
-若需在同一基座上同时挂载多个适配器切换测试，设置 `RWKV_ADAPTER_STAGING_MIB=512` 并在各端口调用 `POST /v1/adapters` 注册 `adapter-final.pth`，再配置 `SEARCH_READER_RWKV_ADAPTER_ID` 与 `SEARCH_READER_RWKV_ADAPTER_VERSION`。
+### 2. `rwkv_lightning_cuda` 动态 NoRA 热挂载（适合基座常驻或多适配器切换）
 
-### 3. 原生 DSH 数据构建与训练
-运行 `scripts/build_dsh_nora_dataset.py` 生成零格式转换损耗的 `rwkv-lightning-segments-eos-target-v2` 数据集，再通过 `rwkv_nora_tune_dp`（`--devices 0,1,2,3 --rank 32 --alpha 32 --targets all --gemm-mode auto`）执行多卡数据并行训练。
+若服务端已常驻未合并的官方 G1N 7.2B 基座（同时兼容 **BF16 `.pth`** 与 **W8A16 `.w8a16` / `.rwkvq`**），可通过 `POST /v1/adapters` 免重启热加载单文件 NoRA `.pth`：
+
+- **必设暂存预算**：v3 `r=64` 适配器体积为 `288 MiB`，超过 `rwkv_lighting_cuda` 默认的 `128 MiB` 锁页暂存池，启动推理服务时**必须导出 `RWKV_ADAPTER_STAGING_MIB=512`**（ROCm `gfx90a` 开启 `RWKV_HIP_PACK64=1` 时设为 `1024`；同一实例同时并发使用多个 `r=64` 适配器时建议同时设置 `RWKV_ADAPTER_GPU_MIB=1024`）。
+- 注册适配器后，在 `.env.server` / `.env.local` 中设置 `SEARCH_READER_RWKV_PROTOCOL=lightning`、`SEARCH_READER_RWKV_ADAPTER_ID=searchreader-g1n-v3-r64` 与 `SEARCH_READER_RWKV_ADAPTER_SCALE=1.0`。
+
+### 3. `irwkv` 部署模式（⚠️ 必须先合并权重再转 Safetensors）
+
+`irwkv` 仅加载标准 `transformers-rwkv` Hugging Face Safetensors 目录，**不支持直接挂载独立单文件 NoRA `.pth` 适配器**。生产或本地使用 `irwkv` 时，必须先按上文第 1 节合并生成 `rwkv7-g1n-7.2b-searchreader-v3-merged.pth`，再调用 `rwkv_pth2st.py --context-length 65536` 转换为 Safetensors 目录后运行 `irwkv serve`（完整三步命令见 [SearchReader v3 权重部署说明](../adapters/dsh-searchreader-g1n-v3-r64/README.md)），并在环境配置中保持 `SEARCH_READER_RWKV_PROTOCOL=completions` 与 `SEARCH_READER_RWKV_ADAPTER_ID=` 为空。
 
 ## 配置文件与启动维护
 
@@ -54,7 +62,7 @@ rwkv_peft_weight_merge \
 ```bash
 cp -n deploy/env.server.example .env.server
 chmod 600 .env.server
-# 编辑 .env.server 填入 SEARCH_READER_API_KEYS、DEEPSEEK_API_KEY、G1L 密钥及可选 SSH 转发配置
+# 编辑 .env.server 填入 SEARCH_READER_API_KEYS、DEEPSEEK_API_KEY、模型端点与密钥
 nohup .venv/bin/python deploy/supervise.py >>data/supervisor.log 2>&1 </dev/null &
 ```
 
@@ -64,7 +72,7 @@ nohup .venv/bin/python deploy/supervise.py >>data/supervisor.log 2>&1 </dev/null
 nohup .venv/bin/python deploy/forward_ssh.py >>logs/ssh-forward.log 2>&1 </dev/null &
 ```
 
-文件锁（`data/supervisor.lock` 与 `logs/ssh-forward.lock`）防止重复拉起。更新代码前应确认 `jobs.sqlite3` 无 `queued`/`active` 任务再重启 `supervise.py`。注意远端推理机磁盘余量有限时，所有评测产物与运行日志均保存在本地仓库 `logs/` 或 `runs/`，不要向远端推理机写入大体积产物。
+文件锁（`data/supervisor.lock` 与 `logs/ssh-forward.lock`）防止重复拉起。更新代码前应确认 `jobs.sqlite3` 无 `queued`/`active` 任务再重启 `supervise.py`。
 
 ## 公网转发与反向代理
 
@@ -72,9 +80,8 @@ nohup .venv/bin/python deploy/forward_ssh.py >>logs/ssh-forward.log 2>&1 </dev/n
   ```bash
   cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8790
   ```
-- **FRP / Nginx 固定域名部署**：若通过 FRP 暴露异步任务接口，配置映射公网端口至本机 `127.0.0.1:8791`；Nginx 反向代理示例见 `deploy/nginx.conf`。SSE 路径 `/v1/answer/stream` 与 `/v1/jobs/{id}/events` 必须关闭代理缓冲、缓存与压缩（`proxy_buffering off; proxy_cache off; gzip off;`）。生产公网环境建议前置 HTTPS/TLS 终结，避免明文传输 Bearer API Key。
+- **FRP / Nginx 固定域名部署**：若通过 FRP 暴露异步任务接口，配置映射公网端口至本机 `127.0.0.1:8791`；Nginx 反向代理示例见 `deploy/nginx.conf`。SSE 路径 `/v1/answer/stream`、`/v1/agents/stream` 与 `/v1/jobs/{id}/events` 必须关闭代理缓冲、缓存与压缩（`proxy_buffering off; proxy_cache off; gzip off;`）。生产公网环境应前置 HTTPS/TLS 终结，避免明文传输 Bearer API Key。
 
-## 当前验收摘要（2026-11-19）
+## 当前 v3 生产基线验收摘要（2026-12-26）
 
-- **DSH 原生 + `dsh-searchreader-g1l-r32` 端到端速度与准确度**：知识/数学直答题 **5.16s** 零工具调用直出；Python 3.13.0 正式发布日期与官方链接核实 **10.99s**（较原多阶段管线 34–49s 提速 3–4 倍）；`json` vs `tomllib` 标准库读写与二进制文件模式对比 **27.37s** 零警告通过（原 60.2s）。
-- **联网判断路由**（G1L 7.2B 纯续写 + Prefix Cache）：`document_comparison_v1` **8/8（100%）**、`search_router` **41/42（97.6%）**、`search_router_coverage_v1` **291/300（97.0%）**。详见 [真实问答质量状态](quality-status.md)。
+- **650 题严格留出评测（零数据泄露）**：DSH 路由全集 **88.89%**（单轮 **92.78%**，召回 **88.74%** / 免搜特异度 **89.04%**）；Pipeline `plan_research` **96.08%**（`0` 解析错误，免搜特异度 **237/237 = 100%**）；6 类政策边界拒搜 **DSH 20/20 · Plan 20/20（100%）**；间接提示词注入防御 **6/6**、过时年份拒采 **5/5**、流式端到端链路 **4/4（0 HTTP 400）**。详见 [真实问答质量状态](quality-status.md)。

@@ -2,7 +2,7 @@
 
 下文用 `http://api.example.com:18080` 作示例地址；接入时替换为实际服务地址。
 
-2026-11-19 已全面升级为 **RWKV-7 G1L 纯续写（Pure Continuation）+ DSH 原生协议 NoRA 适配器（`dsh-searchreader-g1l-r32`）** 多卡并发推理与 **DeepSeek Search & Fetch API** 检索后端；对外 HTTP/SSE 请求、响应字段与调用方式完全保持兼容。
+2026-12-26 已升级至 **RWKV-7 G1N 7.2B（`ctx65536` 纯续写）+ SearchReader v3 Ortho-LoRA / NoRA 适配器（`dsh-searchreader-g1n-v3-r64`）**，原生兼容 **`rwkv_lightning_cuda`** 与 **[`irwkv`](https://github.com/rwkv-org/irwkv)** 两套推理后端及 **DeepSeek Search & Fetch API** 检索后端；对外 HTTP/SSE 请求、响应字段与调用方式完全保持兼容。
 
 本文中，“对方”指 RWKV Chat 调用方，“我们”指 SearchReader 服务。对方向我们发送 HTTP 请求，我们返回 JSON 或 SSE 事件流。所有业务请求携带同一个 `Authorization: Bearer YOUR_API_KEY`。
 
@@ -295,7 +295,7 @@ WWW-Authenticate: Bearer
 
 ## 6. 完整流式调用示例
 
-下面的 Python 示例直接完成“对方发送判断请求 → 创建任务 → 读取我们返回的流式响应”，无需导入项目文件。安装 requests 后即可运行，示例已填写当前内部 API Key。
+下面的 Python 示例直接完成“对方发送判断请求 → 创建任务 → 读取我们返回的流式响应”，无需导入项目文件。安装 `requests` 后，将示例中的 `BASE` 与 `YOUR_API_KEY` 替换为实际服务地址与调用密钥即可运行。
 
 ```python
 import json

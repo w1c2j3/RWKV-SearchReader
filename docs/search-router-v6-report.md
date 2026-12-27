@@ -77,3 +77,12 @@ SSE 实测任务 `c179d9ff5ab94be2a47815a318e4b815` 在约 30.8 秒完成，首�
 | 常用集 `search_router_common_v1`（100 条） | 99/100 | 99/100 | **81/100（81.0%）** |
 
 说明：`common_v1` 的 19 条偏差全部为保守误联网（false positive，例如含报错日志、短代码除错或概念对比被判为 `true`），未出现漏联网导致拒查外部事实的情况；后续若基于 G1L 7.2B/1.5B 训练专用 `time_state`，可进一步压低 `common_v1` 的保守误联网率与单次生成 token 数。
+
+---
+
+## 附录二：升级至 RWKV-7 G1N 7.2B (`ctx65536`) + SearchReader v3 Ortho-LoRA（2026-12-26）
+
+生产基线升级至 `rwkv7-g1n-7.2b-20261212-ctx65536` 并配合零泄露均衡微调的 **SearchReader v3 Ortho-LoRA (`r=64`)**（[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)）后，上述未微调基座在 `common_v1` 与非执行元指令上的保守误联网问题已得到系统性解决：
+
+- **8 套严格留出路由全集（594 题，含 109 题多轮）**：`dsh_agent` 首轮工具路由准确率由 G1N Base 的 `71.72%` 提升至 **`88.89%`**（单轮 `485` 题达 **`92.78%`**，免搜特异度达 **`89.04%`**）；
+- **Pipeline `plan_research`（单轮 485 题）**：总准确率由 `80.82%` 提升至 **`96.08%`（`0` 格式解析错误）**，其中**免搜特异度达到 `237/237 (100.00%)`**，同时在 20 题 6 类政策边界测试上实现 **DSH `20/20` · Plan `20/20`（100%）** 零误搜。
