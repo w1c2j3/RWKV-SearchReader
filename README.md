@@ -19,13 +19,17 @@
 
 ---
 
-## 前端界面预览
+## 前端实测 Demo 预览
 
-### 1. SearchReader 联网查证与文档精读主界面
-![SearchReader 联网查证与文档精读主界面](docs/assets/searchreader-chat.png)
+### Demo 1 · 非执行元指令零误搜直答 vs 多源权威联网核验
+> 同屏展示两类核心意图边界：① 面对内嵌「请查询明天北京的最新天气预报」的非执行翻译元指令，模型精准判定 **`直接回答`**（`0` 次检索，`0.7 秒` 直接输出译文，避免误搜与接口超时）；② 面对需要外部权威事实的版本发布日期与 PEP 703 构建状态核查，自动切换 **`联网核验 · 3 个来源`**，交叉核对 `peps.python.org`、`docs.python.org` 与 `python.org` 并生成可展开溯源卡片。
 
-### 2. `/agents` 实时执行追踪视图
-![SearchReader 实时执行追踪视图](docs/assets/searchreader-agents.png)
+![SearchReader 非执行抗干扰直答与多源联网核验实测](docs/assets/searchreader-chat.png)
+
+### Demo 2 · `/agents` 7 节点 · 峰值 4 路并发实时执行追踪视图
+> 实时追踪 `NODE 001` 检索规划、`NODE 002..005` 四路并发网页阅读、`NODE 006` 完备性审核与 `NODE 007` 最终回答合成的输入任务、耗时与节点输出。
+
+![SearchReader 7 节点 4 并发实时执行追踪视图](docs/assets/searchreader-agents.png)
 
 ---
 
