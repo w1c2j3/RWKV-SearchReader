@@ -28,20 +28,27 @@
 
 ---
 
-## 前端工作台界面预览（冷碳暗色 / 冷铝亮色双主题）
+## 前端工作台实测 Demo 预览（冷碳暗色 / 冷铝亮色双主题）
 
-### 1. 三栏式 Research Notebook 研读工作台 · 冷碳暗色（默认 `#141518`）
-> 左栏多源资料勾选与导入（本地 Markdown / PDF / 网页抓取固化）· 中栏三域范围控制、并发研读工坊与结构化对比输出 · 右栏 `S01..S03` `2px` 竖线原文分块溯源
+### Demo 1 · 混合核验（`sources_and_web`）+ 虚假前提主动驳斥（冷碳暗色 `#141518`）
+> 同屏展示两项实机评测高分能力：① 面对含虚假前提的提问（误称 *Aurora-DB v4.2 默认开启 GPU RDMA*），直接引述白皮书 `[S01]` 原文驳斥；② 对比本地残缺速查笔记 `[S02]` 与实时联网读取的 IETF `RFC 2606` 标准原文 `[S03]`，精准补齐遗漏的 `.example` 与 `.localhost`，右栏支持将公网来源一键 `+ 收录至资料库`。
 
-![Research Notebook 工作台 · 冷碳暗色主题](docs/assets/notebook-workspace-dark.png)
+![Demo 1 · 混合核验与虚假前提驳斥（冷碳暗色）](docs/assets/notebook-demo-hybrid-dark.png)
 
-### 2. 三栏式 Research Notebook 研读工作台 · 冷铝亮色（顶栏一键切换 `#FAFAFB`）
+### Demo 2 · Parallel Studio `3×4`（12 槽位）并发对比矩阵（冷铝亮色 `#FAFAFB`）
+> 并发分发 `12` 路独立 RWKV 纯续写槽位（`1.8s` 完成，`12/12 = 100%` 单元格准确率），逐格绑定 `[S01]`–`[S03]` 原文分块；未提及属性严格输出「资料未提及」防止跨文档污染，右下栏实时追踪 `PARALLEL SLOTS: 12 CALLS` 槽位耗时。
 
-![Research Notebook 工作台 · 冷铝亮色主题](docs/assets/notebook-workspace-light.png)
+![Demo 2 · Parallel Studio 12 槽位并发对比矩阵（冷铝亮色）](docs/assets/notebook-demo-matrix-light.png)
 
-### 3. `/agents` 实时执行节点追踪视图（跨页自动同步双主题）
+### Demo 3 · Parallel Studio 三分类逐句事实核查与 100% 原文真子串引述（冷碳暗色 `#141518`）
+> 按 `source_ids → quote → explanation → verdict` 因果顺序并发核查草稿断言（`VERIFIED 02 · CONFLICT 03 · UNVERIFIED 01`），精准检出硬件网络栈反转、分片上限夸大与负责人变更三类矛盾，所有引文 `100%` 为 `<sources>` 逐字真子串。
 
-![SearchReader 执行节点追踪视图](docs/assets/notebook-agents-dark.png)
+![Demo 3 · Parallel Studio 三分类逐句事实核查（冷碳暗色）](docs/assets/notebook-demo-factcheck-dark.png)
+
+### Demo 4 · `/agents` 7 节点 · 峰值 4 路并发实时执行追踪（跨页自动同步双主题）
+> 完整展示从 `NODE 001` 检索规划、`NODE 002..005` 四路并发权威网页阅读、`NODE 006` 证据完备性审核到 `NODE 007` 终稿合成的真实调用上下文、耗时与节点输出。
+
+![Demo 4 · SearchReader 7 节点 4 并发执行追踪视图](docs/assets/notebook-agents-dark.png)
 
 ---
 
