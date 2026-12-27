@@ -1174,16 +1174,22 @@ class DshWebAgent:
             else date_line
         )
         use_thinking = self.settings.rwkv_thinking_mode != "off"
+        total_local_chars = sum(len(p.content) for p in local_passages) if local_passages else 0
+        fully_inlined = bool(local_passages) and len(local_passages) <= 10 and total_local_chars <= 14000
         if local_passages:
             active_tools = (
                 DSH_CLOSED_NOTEBOOK_TOOLS_CATALOG
                 if clean_scope == "sources_only"
-                else DSH_HYBRID_NOTEBOOK_TOOLS_CATALOG
+                else (DSH_WEB_TOOLS_CATALOG if fully_inlined else DSH_HYBRID_NOTEBOOK_TOOLS_CATALOG)
             )
             nb_contract = (
                 "Closed-book Notebook mode: web_search and web_fetch are disabled. Answer strictly using the attached [S# | 本地资料] passages and cite [S#]."
                 if clean_scope == "sources_only"
-                else "Hybrid Notebook mode: compare attached [S# | 本地资料] passages with external [S# | 外部网页] search results when verification or external facts are requested, citing exact [S#] IDs."
+                else (
+                    "Hybrid Notebook mode: all attached [S# | 本地资料] passages are already provided in full below (no local read tool is needed); use web_search and web_fetch directly to verify external standards or live web facts, and cite exact [S#] IDs for both local and web sources."
+                    if fully_inlined
+                    else "Hybrid Notebook mode: compare attached [S# | 本地资料] passages with external [S# | 外部网页] search results when verification or external facts are requested, citing exact [S#] IDs."
+                )
                 if clean_scope == "sources_and_web"
                 else ""
             )

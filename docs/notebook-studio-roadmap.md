@@ -15,10 +15,12 @@
   - **右栏（`348px` 原文证据定位与持久化笔记）**：点击任意回答或工坊卡片中的 `[S#]` 即刻跳转到右栏 `2px` 竖线高亮的原文分块，支持新建、编辑、保存与删除研究本持久化笔记（`/v1/notes/*`）。
 - **冷碳暗色 / 冷铝亮色双主题跨页同步**：默认冷碳暗色（`#141518` + `#18D1FF` 信号青），顶栏 `LIGHT` / `DARK` 一键切换至冷铝亮色（`#FAFAFB` + `#121316` 碳黑），零圆角堆料、零悬浮阴影，并与 `/agents` 执行追踪页（`static/agents.html`）共享同一主题存储。
 
-| Demo 1 · 混合核验与虚假前提驳斥（冷碳暗色 `#141518`） | Demo 2 · Parallel Studio 12 槽并发对比矩阵（冷铝亮色 `#FAFAFB`） |
+| 旗舰 Demo 1 · 四源跨版冲突 × 16 源公网容错多跳审计 + `<think>` 推理轨迹 | 旗舰 Demo 2 · Parallel Studio 多版本冲突归并四节全局综述简报 |
 | :---: | :---: |
+| ![四源跨版冲突与 16 源公网容错多跳审计](assets/notebook-demo-complex-audit-dark.png) | ![多版本冲突归并四节全局综述简报](assets/notebook-demo-complex-briefing-light.png) |
+| **Demo 3 · 本地笔记 × IETF 标准混合核验与虚假前提驳斥** | **Demo 4 · Parallel Studio 12 槽并发对比矩阵（冷铝亮色）** |
 | ![混合核验与虚假前提驳斥](assets/notebook-demo-hybrid-dark.png) | ![12 槽并发对比矩阵](assets/notebook-demo-matrix-light.png) |
-| **Demo 3 · 三分类逐句事实核查（100% 逐字真子串引述）** | **Demo 4 · `/agents` 7 节点 · 峰值 4 并发执行追踪** |
+| **Demo 5 · 三分类逐句事实核查（100% 逐字真子串引述）** | **Demo 6 · `/agents` 7 节点 · 峰值 4 并发执行追踪** |
 | ![三分类逐句事实核查](assets/notebook-demo-factcheck-dark.png) | ![7 节点 4 并发执行追踪](assets/notebook-agents-dark.png) |
 
 ### 2. 三域资料范围控制（Scope Mode）与大型笔记本多步检索循环

@@ -30,25 +30,35 @@
 
 ## 前端工作台实测 Demo 预览（冷碳暗色 / 冷铝亮色双主题）
 
-### Demo 1 · 混合核验（`sources_and_web`）+ 虚假前提主动驳斥（冷碳暗色 `#141518`）
-> 同屏展示两项实机评测高分能力：① 面对含虚假前提的提问（误称 *Aurora-DB v4.2 默认开启 GPU RDMA*），直接引述白皮书 `[S01]` 原文驳斥；② 对比本地残缺速查笔记 `[S02]` 与实时联网读取的 IETF `RFC 2606` 标准原文 `[S03]`，精准补齐遗漏的 `.example` 与 `.localhost`，右栏支持将公网来源一键 `+ 收录至资料库`。
+### Demo 1 · 高复杂度四源跨版架构审计 × 16 源公网容错多跳核查 + 实时 `<think>` 推理轨迹（冷碳暗色 `#141518`）
+> **实机热挂载 `v4` NoRA 端到端运行**：同时挂载 4 份存在版本覆盖与技术偏差的本地工程文档（`S01`–`S04`）并联动实时联网检索（`S05`–`S16`，共 **`16` 处混合证据**、**`04` 轮自适应模型调用**）。展开顶栏 **`推理轨迹`** 可见模型在抓取 `3.14` 页面失败后**自主容错切换拉取 `PEP 719` 与 `docs.python.org` 官方自由线程文档（`S12`）**，同步完成 `Q1→Q3` 指标覆盖归并（`<= 45ms → <= 65ms`、`180 万 → 135 万元`、`林工不变`）并逐条证伪草稿中「默认删除 GIL」与「开启 GPU RDMA」两项失实声称。
 
-![Demo 1 · 混合核验与虚假前提驳斥（冷碳暗色）](docs/assets/notebook-demo-hybrid-dark.png)
+![Demo 1 · 高复杂度四源跨版架构审计 × 16 源公网容错多跳核查（冷碳暗色）](docs/assets/notebook-demo-complex-audit-dark.png)
 
-### Demo 2 · Parallel Studio `3×4`（12 槽位）并发对比矩阵（冷铝亮色 `#FAFAFB`）
+### Demo 2 · Parallel Studio 多版本冲突归并与四节全局综述简报（冷铝亮色 `#FAFAFB`）
+> 针对存在口径演进冲突的多份架构与评审纪要一键生成四节结构化 **`综述简报`**（`核心结论摘要` · `关键事实与指标要点` · `资料间共识与差异` · `边界条件与待查缺口`），自动归并 `Q3` 对 `Q1` 旧基线的覆盖关系并绑定 `S01`–`S03` 分块出处（零编造数字），自动沉淀至研究本「笔记」，右栏同步高亮 `S03` 变更纪要原文与 `PARALLEL SLOTS` 分块阅读抽取耗时。
+
+![Demo 2 · Parallel Studio 多版本冲突归并与四节全局综述简报（冷铝亮色）](docs/assets/notebook-demo-complex-briefing-light.png)
+
+### Demo 3 · 本地残缺笔记 × IETF `RFC 2606` 标准混合补齐 + 虚假前提主动驳斥（冷碳暗色 `#141518`）
+> 同屏展示两项核心边界能力：① 面对含虚假前提的提问（误称 *Aurora-DB v4.2 默认开启 GPU RDMA*），直接引述白皮书 `[S01]` 原文驳斥；② 对比本地残缺速查笔记 `[S02]` 与实时联网读取的 IETF `RFC 2606` 标准原文 `[S03]`，精准补齐遗漏的 `.example` 与 `.localhost`，右栏支持将公网来源一键 `+ 收录至资料库`。
+
+![Demo 3 · 混合核验与虚假前提驳斥（冷碳暗色）](docs/assets/notebook-demo-hybrid-dark.png)
+
+### Demo 4 · Parallel Studio `3×4`（12 槽位）并发对比矩阵（冷铝亮色 `#FAFAFB`）
 > 并发分发 `12` 路独立 RWKV 纯续写槽位（`1.8s` 完成，`12/12 = 100%` 单元格准确率），逐格绑定 `[S01]`–`[S03]` 原文分块；未提及属性严格输出「资料未提及」防止跨文档污染，右下栏实时追踪 `PARALLEL SLOTS: 12 CALLS` 槽位耗时。
 
-![Demo 2 · Parallel Studio 12 槽位并发对比矩阵（冷铝亮色）](docs/assets/notebook-demo-matrix-light.png)
+![Demo 4 · Parallel Studio 12 槽位并发对比矩阵（冷铝亮色）](docs/assets/notebook-demo-matrix-light.png)
 
-### Demo 3 · Parallel Studio 三分类逐句事实核查与 100% 原文真子串引述（冷碳暗色 `#141518`）
+### Demo 5 · Parallel Studio 三分类逐句事实核查与 100% 原文真子串引述（冷碳暗色 `#141518`）
 > 按 `source_ids → quote → explanation → verdict` 因果顺序并发核查草稿断言（`VERIFIED 02 · CONFLICT 03 · UNVERIFIED 01`），精准检出硬件网络栈反转、分片上限夸大与负责人变更三类矛盾，所有引文 `100%` 为 `<sources>` 逐字真子串。
 
-![Demo 3 · Parallel Studio 三分类逐句事实核查（冷碳暗色）](docs/assets/notebook-demo-factcheck-dark.png)
+![Demo 5 · Parallel Studio 三分类逐句事实核查（冷碳暗色）](docs/assets/notebook-demo-factcheck-dark.png)
 
-### Demo 4 · `/agents` 7 节点 · 峰值 4 路并发实时执行追踪（跨页自动同步双主题）
+### Demo 6 · `/agents` 7 节点 · 峰值 4 路并发实时执行追踪（跨页自动同步双主题）
 > 完整展示从 `NODE 001` 检索规划、`NODE 002..005` 四路并发权威网页阅读、`NODE 006` 证据完备性审核到 `NODE 007` 终稿合成的真实调用上下文、耗时与节点输出。
 
-![Demo 4 · SearchReader 7 节点 4 并发执行追踪视图](docs/assets/notebook-agents-dark.png)
+![Demo 6 · SearchReader 7 节点 4 并发执行追踪视图](docs/assets/notebook-agents-dark.png)
 
 ---
 
