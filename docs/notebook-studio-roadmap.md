@@ -1,6 +1,6 @@
 # Research Notebook 工作台与 Parallel Studio 演进状态（已完成 vs 未完成清单）
 
-更新时间：2026-12-28（对应分支：`main`，配套权重：[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) 中的 `rwkv7-g1n-7.2b-searchreader-v4-nora-r64-adapter.pth`）。
+更新时间：2026-12-28（对应分支：`main`，配套默认权重：[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) 中的 **`RWKV7-G1n-7.2B-SearchStudio-NoRA`** [`rwkv7-g1n-7.2b-searchstudio-nora-r64.pth`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA/resolve/main/rwkv7-g1n-7.2b-searchstudio-nora-r64.pth)）。
 
 本文档如实记录本分支从通用检索问答向 **Source-Centric Research Notebook（以资料源为中心的研究工作台）+ Parallel Studio（并发研读工坊）** 演进过程中**当前已完成并实机验收的能力**，以及**尚未完成的功能与下一步路线图**。
 
@@ -45,7 +45,7 @@
   - `rwkv-search-reader note list|create|delete`
 - `rwkv-pi` 等外部编码智能体无需篡改自身 4-tool 编码 Prompt，直接通过 `bash` 调用上述 CLI 即可将查证完毕的矩阵或核查报告输出为干净 JSON / Markdown。
 
-### 5. 零世界知识记忆 `v4` 纯能力数据集与单文件 NoRA（`r=64`）权重
+### 5. 零世界知识记忆 `SearchStudio NoRA` 纯能力数据集与单文件 NoRA（`r=64`）权重
 - 构建器 `scripts/build_dsh_g1n_v4_dataset.py`（`20,675` 训练 + `237` 验证，零评测题泄漏，无文档路由边界样本采用两段式前缀掩码监督实现 0 字节世界知识记忆）；
 - 离线单测扩展至 **`401` 项全部通过**（新增 `tests/test_notebook_studio.py`），650 题严格留出评测 `DSH 594` 总准确率提升至 **`91.41%`**（免搜特异度 **`95.89%`**，多轮 **`82.57%`**），改造前 12 题实机 `Pipeline` 达 **`12/12`（100%）**。
 
@@ -58,7 +58,7 @@
 ### 1. 阶段级动态多 NoRA 调度与适配器体检（Stage-Level Multi-NoRA Dispatch）
 - **现状**：`config.py` 与 `reader.py` 目前对所有调用阶段共享同一个 `SEARCH_READER_RWKV_ADAPTER_ID`（或加载单一合并权重）。
 - **待完成**：
-  - 支持按阶段绑定不同 `adapter_id`（例如：首轮路由与工具循环挂载 `searchreader-g1n-v4-r64`，长文自由综述按需切回 `adapter_id=""` 纯基座或专用写作适配器）；
+  - 支持按阶段绑定不同 `adapter_id`（例如：首轮路由与工具循环挂载 `searchstudio-g1n-nora-r64`，长文自由综述按需切回 `adapter_id=""` 纯基座或专用写作适配器）；
   - 为 `x-rwkv-session-id` 增加 `:adapter_id` 命名空间后缀，防止同一会话中途切换适配器造成状态缓存串扰；
   - 新增 `/v1/adapters/health` 自检接口，自动提示 `RWKV_ADAPTER_STAGING_MIB` / `RWKV_ADAPTER_GPU_MIB` 预算及 `.rwkvq.source.json` 指纹文件状态。
 
@@ -82,5 +82,5 @@
 ### 5. 更多文档格式接入与两项细粒度边界数据精修
 - **资料解析扩展**：目前本地上传仅支持 `.md` / `.markdown` / `.txt` 与文本型 `.pdf`；**尚未支持** `.docx`、`.xlsx` / `.csv` 表格原生结构化入库、HTML 离线归档包以及扫描版 PDF 的本地 OCR。
 - **模型细粒度边界继续提纯**：
-  - **同句混合部分弃答（`CB1`）**：当用户在严格闭卷模式下同一句话连续追问 2 个资料中明确记载的参数 + 1 个资料未提及的参数（如 WAL 压缩算法）时，当前 `v4` 偶发顺带补全常见默认算法名（`Dim 1` `4/5`），下一版需在闭卷训练集中补充“同句多问：前两项据实引用 `[S#]` + 第三项明确声明资料未提及”的混合样本；
+  - **同句混合部分弃答（`CB1`）**：当用户在严格闭卷模式下同一句话连续追问 2 个资料中明确记载的参数 + 1 个资料未提及的参数（如 WAL 压缩算法）时，当前 `SearchStudio NoRA` 偶发顺带补全常见默认算法名（`Dim 1` `4/5`），下一版需在闭卷训练集中补充“同句多问：前两项据实引用 `[S#]` + 第三项明确声明资料未提及”的混合样本；
   - **事实核查正向变更极性泛化（`Dim 4` `7/8 → 8/8`）**：当前合成规格核查数据中“预算调整”多作为矛盾反例出现，导致模型对“预算由 180 万下调至 135 万”的正向支持断言偶发过度判为 `contradicted`，补齐同模板正向 `supported` 配对即可消除该先验偏置。

@@ -5,9 +5,9 @@ set -euo pipefail
 #   1. Installs/syncs Python environment (`uv sync --dev` or `.venv` pip fallback)
 #   2. Optionally fetches prebuilt `rwkv_lighting_cuda` Linux x86_64 bundle if missing
 #   3. Auto-downloads RWKV-7 G1N 7.2B base checkpoint (`BlinkDL/rwkv7-g1`) +
-#      trained SearchReader v4 NoRA adapter (`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`)
+#      trained SearchStudio NoRA adapter (`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`)
 #      with automatic `hf-mirror.com` fallback & resume, then offline-merges all 192
-#      NoRA matrices into `models/rwkv7-g1n-7.2b-searchreader-v4-merged.pth` (zero PyTorch needed)
+#      NoRA matrices into `models/rwkv7-g1n-7.2b-searchstudio-merged.pth` (zero PyTorch needed)
 #   4. Generates `.env.local` (`chmod 600`) matched to local GPU count & merged weights
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,7 +33,7 @@ Environment overrides:
   DEEPSEEK_API_KEY       Written directly into .env.local if provided
   HF_ENDPOINT            Hugging Face mirror (e.g. https://hf-mirror.com; auto-fallback enabled by default)
   BASE_MODEL_PATH        Reuse an existing rwkv7-g1n-7.2b-20261212-ctx65536.pth on disk
-  MERGED_MODEL_PATH      Custom output path (default: models/rwkv7-g1n-7.2b-searchreader-v4-merged.pth)
+  MERGED_MODEL_PATH      Custom output path (default: models/rwkv7-g1n-7.2b-searchstudio-merged.pth)
   RWKV_NUM_GPUS          Override detected GPU count for .env.local endpoint URLs
 EOF
 }
@@ -169,7 +169,7 @@ JOINED_URLS="$(IFS=','; echo "${URLS[*]}")"
 if [[ ! -f "${REPO_ROOT}/.env.local" ]]; then
   cp "${REPO_ROOT}/.env.example" "${REPO_ROOT}/.env.local"
   chmod 600 "${REPO_ROOT}/.env.local"
-  MERGED_MODEL_STEM="$(basename "${MERGED_MODEL_PATH:-models/rwkv7-g1n-7.2b-searchreader-v4-merged.pth}" .pth)"
+  MERGED_MODEL_STEM="$(basename "${MERGED_MODEL_PATH:-models/rwkv7-g1n-7.2b-searchstudio-merged.pth}" .pth)"
   "${PY_BIN}" - "${REPO_ROOT}/.env.local" "${JOINED_URLS}" "${DEEPSEEK_API_KEY:-}" "${MERGED_MODEL_STEM}" <<'PY'
 from pathlib import Path
 import sys
@@ -177,7 +177,7 @@ import sys
 env_path = Path(sys.argv[1])
 urls = sys.argv[2]
 ds_key = sys.argv[3]
-model_stem = sys.argv[4] or "rwkv7-g1n-7.2b-searchreader-v4-merged"
+model_stem = sys.argv[4] or "rwkv7-g1n-7.2b-searchstudio-merged"
 
 updates = {
     "SEARCH_READER_EXECUTION_MODE": "dsh_agent",
@@ -239,7 +239,7 @@ PY
 fi
 
 if [[ "${SKIP_WEIGHTS}" -eq 0 ]]; then
-  echo "==> [4/4] Downloading & offline-merging RWKV-7 G1N 7.2B + SearchReader v4 NoRA weights..."
+  echo "==> [4/4] Downloading & offline-merging RWKV-7 G1N 7.2B + SearchStudio NoRA weights..."
   MERGE_ARGS=()
   if [[ "${CLEANUP_BASE}" -eq 1 ]]; then
     MERGE_ARGS+=(--cleanup-base)

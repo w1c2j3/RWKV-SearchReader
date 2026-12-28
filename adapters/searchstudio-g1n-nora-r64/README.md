@@ -1,22 +1,32 @@
-# SearchReader v4 NoRA Adapter (`dsh-searchreader-g1n-v4-r64`)
+# SearchStudio NoRA Adapter (`RWKV7-G1n-7.2B-SearchStudio-NoRA`)
 
-本目录记录 `RWKV-SearchReader` 面向 **Research Notebook 工作台与 Parallel Studio 并发研读工坊**（`main` 默认主线）训练的 **RWKV-7 G1N 7.2B (`ctx65536`) v4 单文件 NoRA 适配器**元数据、SHA-256 校验指纹、公开检索榜单与四套留出基准评测结果，以及针对 **`rwkv_lightning_cuda`** 与 **`irwkv`** 的分别部署指南（外部使用者无需自行训练）。
+本目录记录 `RWKV-SearchReader` 面向 **Research Notebook 工作台与 Parallel Studio 并发研读工坊**（`main` 默认主线）训练的 **RWKV-7 G1N 7.2B (`ctx65536`) `SearchStudio NoRA` 单文件适配器**元数据、SHA-256 校验指纹、公开检索榜单与四套留出基准评测结果，以及针对 **`rwkv_lightning_cuda`** 与 **`irwkv`** 的分别部署指南（外部使用者无需自行训练）。
 
 ## Hugging Face 官方托管地址（含自动镜像回退）
 
-- **组织模型库**：[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)
-- **v4 适配器直链**：`https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA/resolve/main/rwkv7-g1n-7.2b-searchreader-v4-nora-r64-adapter.pth`
+- **组织模型库主页**：[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)
+- **`SearchStudio NoRA` 文件页**：[`rwkv7-g1n-7.2b-searchstudio-nora-r64.pth`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA/blob/main/rwkv7-g1n-7.2b-searchstudio-nora-r64.pth)
+- **`SearchStudio NoRA` 一键下载直链**：`https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA/resolve/main/rwkv7-g1n-7.2b-searchstudio-nora-r64.pth`
 - **方法 / 秩 / 覆盖层**：NoRA (`r=64`, `α=64`, `scale=1.0`)，覆盖 32 层全部 192 个线性投影（`att.{receptance,key,value,output}` + `ffn.{key,value}`）
 - **适配器大小 / SHA256**：`302,121,632` 字节（`288.13 MiB`） / `ba0b76e65d41497bb1ab893c7f558f031d534b1a8fd13d54f4e5207fc3fee8b3`
 - **官方基座模型**：[`BlinkDL/rwkv7-g1`](https://huggingface.co/BlinkDL/rwkv7-g1) 中的 `rwkv7-g1n-7.2b-20261212-ctx65536.pth`（SHA256：`af28887bda33f82a7432e0fcdadd63a9c67ff2690936dc967696c9873cece974`）
 
-## 核心训练原则与四套实机留出评测结果
+## 核心训练原则与实机评测结果
 
-遵循 **“不记忆世界知识，专精检索决策、证据归属、反事实服从与结构化整理”** 原则，`v4` 数据集（`20,675` 训练 + `237` 验证，`~28.7M` token，见 `scripts/build_dsh_g1n_v4_dataset.py`）对无文档边界路由样本采用**两段式前缀掩码监督**（仅监督路由思考与结构化起手，0 字节百科知识梯度），并引入针对 RWKV-7 单向状态动力学的**查询前置 + 证据优先因果 JSON 协议**（`source_ids → quote → value/explanation → status/verdict`）。
+遵循 **“不记忆世界知识，专精检索决策、证据归属、反事实服从与结构化整理”** 原则，`SearchStudio NoRA` 数据集（`20,675` 训练 + `237` 验证，`~28.7M` token，见 `scripts/build_dsh_g1n_v4_dataset.py`）对无文档边界路由样本采用**两段式前缀掩码监督**（仅监督路由思考与结构化起手，0 字节百科知识梯度），并引入针对 RWKV-7 单向状态动力学的**查询前置 + 证据优先因果 JSON 协议**（`source_ids → quote → value/explanation → status/verdict`）。
 
-### 1. 650 题严格留出路由与对抗安全评测 + 改造前 12 题实机端到端
+### 1. 公开检索与多跳问答榜单零污染盲测（`Chinese-SimpleQA` & `Bamboogle`）
 
-| 评测维度 | G1N 7.2B Base | `v3` NoRA | **`v4` NoRA (`main` 默认)** |
+| 公开评测基准 | `G1N 7.2B Base`（纯闭卷） | `G1N 7.2B Raw Base + DSH` | **`SearchStudio NoRA`（`web_only`）** | 相对闭卷 Base 提升 |
+|---|---:|---:|---:|---:|
+| **`Chinese-SimpleQA`（400 题分层盲测 · `F-score`）** | 30.50% | — | **77.31%**（`Correct 76.25%` · `CGA 78.41%`；已检索子集 `85.07%`） | **+46.81 pp** |
+| └ `Chinese-SimpleQA` 严格子串匹配（`SubEM`） | 27.25% | — | **65.75%** | **+38.50 pp** |
+| **`Bamboogle`（125 题全量两跳 · `Cover-EM / SubEM`）** | 34.40% | 40.00% | **52.00%**（证据召回率 `74.40%`） | **+17.60 pp** |
+| └ `Bamboogle` 官方三分类 Judge（`Acc` / `CGA`） | 37.60% / 37.60% | 46.40% / 48.74% | **54.40% / 60.71%**（阅读误读较裸基座降 `3×`） | **+16.80 / +23.11 pp** |
+
+### 2. 650 题严格留出路由与对抗安全评测 + 改造前 12 题实机端到端
+
+| 评测维度 | G1N 7.2B Base | `v3` NoRA | **`SearchStudio NoRA` (`main` 默认)** |
 |---|---:|---:|---:|
 | **DSH 路由全集 (594 题)** | 71.72% | 88.89% | **91.41%**（Precision `95.64%`，F1 `0.9116`） |
 | ├ DSH 单轮路由 (485 题) | 72.99% | 92.78% | **93.40%**（免搜特异度 `98.31%`） |
@@ -28,7 +38,7 @@
 | **流式端到端链路 (4 题，含原天气翻译复现题)** | 3/4 | **4/4 (0 HTTP 400)** | **4/4 (0 HTTP 400)** |
 | **改造前 12 题实机端到端 (`Pipeline` / `DSH`)** | — | 10/12 / **12/12** | **12/12 (100%)** / 11/12 |
 
-### 2. Research Notebook & Parallel Studio 七大维度与大型笔记本评测
+### 3. Research Notebook & Parallel Studio 七大维度与大型笔记本评测
 
 - **闭卷抗幻觉与反事实服从（`sources_only`）**：`4/5`（反常识实验协议端口覆盖、跨文档 Q1→Q3 预算/延迟变更归因、虚假前提主动驳斥、时效词锁定闭卷均通过）。
 - **本地资料 + 实时联网交叉核查（`sources_and_web`）**：**`2/2 (100%)`**（自动识别 `web_search` 截断摘要并补调 `web_fetch` 抓全标准原文，完整检出本地笔记遗漏项）。
@@ -61,10 +71,10 @@ RWKV_MODEL_PATH=models/rwkv7-g1n-7.2b-20261212-ctx65536.pth \
 
 curl -fsS -X POST http://127.0.0.1:18430/v1/adapters \
   -H 'Content-Type: application/json' \
-  -d '{"adapter_id":"searchreader-g1n-v4-r64","path":"/abs/path/to/rwkv7-g1n-7.2b-searchreader-v4-nora-r64-adapter.pth"}'
+  -d '{"adapter_id":"searchstudio-g1n-nora-r64","path":"/abs/path/to/rwkv7-g1n-7.2b-searchstudio-nora-r64.pth"}'
 ```
 
-在 `.env.local` 中配置 `SEARCH_READER_RWKV_PROTOCOL=lightning`、`SEARCH_READER_RWKV_ADAPTER_ID=searchreader-g1n-v4-r64` 与 `SEARCH_READER_RWKV_ADAPTER_SCALE=1.0`。
+在 `.env.local` 中配置 `SEARCH_READER_RWKV_PROTOCOL=lightning`、`SEARCH_READER_RWKV_ADAPTER_ID=searchstudio-g1n-nora-r64` 与 `SEARCH_READER_RWKV_ADAPTER_SCALE=1.0`。
 
 ---
 
@@ -72,13 +82,13 @@ curl -fsS -X POST http://127.0.0.1:18430/v1/adapters \
 
 > [!IMPORTANT]
 > **[`irwkv`](https://github.com/rwkv-org/irwkv) 不直接加载 `rwkv_lightning_cuda` 导出的独立 `.pth` NoRA 适配器文件！**
-> 使用 `irwkv` 部署时，**必须先将 NoRA 适配器离线合并回 `rwkv7-g1n-7.2b-20261212-ctx65536.pth`**，再转换为 [`transformers-rwkv`](https://github.com/rwkv-rs/transformers-rwkv) 标准 Safetensors 目录后启动 `irwkv serve`。
+> 使用 `irwkv` 部署时，**必须先将 `SearchStudio NoRA` 离线合并回 `rwkv7-g1n-7.2b-20261212-ctx65536.pth`**，再转换为 [`transformers-rwkv`](https://github.com/rwkv-rs/transformers-rwkv) 标准 Safetensors 目录后启动 `irwkv serve`。
 
 ```bash
-# 1. 必需第一步：下载基座与 v4 NoRA 适配器并离线无损合并为完整 .pth
+# 1. 必需第一步：下载基座与 SearchStudio NoRA 适配器并离线无损合并为完整 .pth
 .venv/bin/python scripts/merge_dsh_nora.py \
   --base-model models/rwkv7-g1n-7.2b-20261212-ctx65536.pth \
-  --output models/rwkv7-g1n-7.2b-searchreader-v4-merged.pth
+  --output models/rwkv7-g1n-7.2b-searchstudio-merged.pth
 
 # 2. 第二步：在 irwkv 虚拟环境中转换为 Safetensors 目录
 mkdir -p tools/rwkv_convert
@@ -88,19 +98,19 @@ curl -fsSL https://raw.githubusercontent.com/rwkv-rs/transformers-rwkv/main/temp
   -o tools/rwkv_convert/rwkv_chat_template.jinja
 
 HF_ENDPOINT=https://hf-mirror.com /path/to/irwkv/.venv/bin/python tools/rwkv_convert/rwkv_pth2st.py \
-  models/rwkv7-g1n-7.2b-searchreader-v4-merged.pth \
-  models/rwkv7-g1n-7.2b-searchreader-v4-hf \
+  models/rwkv7-g1n-7.2b-searchstudio-merged.pth \
+  models/rwkv7-g1n-7.2b-searchstudio-hf \
   --context-length 65536
 
 # 3. 第三步：启动 irwkv OpenAI 兼容服务端
-/path/to/irwkv/.venv/bin/irwkv serve models/rwkv7-g1n-7.2b-searchreader-v4-hf \
+/path/to/irwkv/.venv/bin/irwkv serve models/rwkv7-g1n-7.2b-searchstudio-hf \
   --dtype bfloat16 \
   --mamba-ssm-cache-dtype float32 \
   --enable-chunked-prefill \
   --no-enable-prefix-caching \
-  --served-model-name rwkv7-g1n-7.2b-searchreader-v4-merged \
+  --served-model-name rwkv7-g1n-7.2b-searchstudio-merged \
   --host 127.0.0.1 \
   --port 18430
 ```
 
-启动后在 `.env.local` 中设置 `SEARCH_READER_RWKV_PROTOCOL=completions`、`SEARCH_READER_RWKV_MODEL=rwkv7-g1n-7.2b-searchreader-v4-merged`，并保持 `SEARCH_READER_RWKV_ADAPTER_ID=` 为空。
+启动后在 `.env.local` 中设置 `SEARCH_READER_RWKV_PROTOCOL=completions`、`SEARCH_READER_RWKV_MODEL=rwkv7-g1n-7.2b-searchstudio-merged`，并保持 `SEARCH_READER_RWKV_ADAPTER_ID=` 为空。
