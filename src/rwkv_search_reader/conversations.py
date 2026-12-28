@@ -25,8 +25,9 @@ from .documents import (
 _IDENTITY_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _DOCUMENT_META_COLUMNS = (
     "id, conversation_id, filename, size_bytes, char_count, "
-    "chunk_count, source_mime, created_at"
+    "chunk_count, source_mime, source_type, source_url, enabled, created_at"
 )
+_NOTE_TYPES = frozenset({"note", "briefing", "matrix", "fact_check"})
 _STORE_LOCKS_GUARD = threading.Lock()
 _STORE_LOCKS: dict[str, threading.RLock] = {}
 
@@ -255,8 +256,31 @@ class ConversationStore:
                 );
                 CREATE INDEX IF NOT EXISTS document_chunks_conversation
                     ON document_chunks(conversation_id, document_id, ordinal);
+                CREATE TABLE IF NOT EXISTS notes (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'note',
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    structured_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(conversation_id) REFERENCES conversations(id)
+                        ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS notes_conversation_updated
+                    ON notes(conversation_id, updated_at DESC);
                 """
             )
+            conv_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(conversations)")
+            }
+            if "is_notebook" not in conv_columns:
+                connection.execute(
+                    "ALTER TABLE conversations ADD COLUMN is_notebook "
+                    "INTEGER NOT NULL DEFAULT 0"
+                )
             document_columns = {
                 row["name"]
                 for row in connection.execute("PRAGMA table_info(documents)")
@@ -268,11 +292,31 @@ class ConversationStore:
                 )
             if "source_blob" not in document_columns:
                 connection.execute("ALTER TABLE documents ADD COLUMN source_blob BLOB")
+            if "source_type" not in document_columns:
+                connection.execute(
+                    "ALTER TABLE documents ADD COLUMN source_type "
+                    "TEXT NOT NULL DEFAULT 'markdown'"
+                )
+            if "source_url" not in document_columns:
+                connection.execute(
+                    "ALTER TABLE documents ADD COLUMN source_url "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
+            if "enabled" not in document_columns:
+                connection.execute(
+                    "ALTER TABLE documents ADD COLUMN enabled "
+                    "INTEGER NOT NULL DEFAULT 1"
+                )
 
     @staticmethod
     def _conversation(
-        row: sqlite3.Row, message_count: int = 0, document_count: int = 0
+        row: sqlite3.Row,
+        message_count: int = 0,
+        document_count: int = 0,
+        note_count: int = 0,
+        enabled_document_count: int | None = None,
     ) -> dict[str, Any]:
+        keys = set(row.keys())
         return {
             "id": row["id"],
             "object": "conversation",
@@ -281,10 +325,30 @@ class ConversationStore:
             "updated_at": row["updated_at"],
             "message_count": message_count,
             "document_count": document_count,
+            "enabled_document_count": (
+                document_count
+                if enabled_document_count is None
+                else enabled_document_count
+            ),
+            "note_count": note_count,
+            "is_notebook": bool(row["is_notebook"]) if "is_notebook" in keys else False,
         }
 
     @staticmethod
     def _document(row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
+        mime = row["source_mime"] or "text/markdown"
+        raw_type = str(row["source_type"] or "") if "source_type" in keys else ""
+        if not raw_type:
+            raw_type = (
+                "pdf"
+                if mime == "application/pdf"
+                else "web"
+                if mime == "text/html"
+                else "text"
+                if mime == "text/plain"
+                else "markdown"
+            )
         return {
             "id": row["id"],
             "object": "conversation.document",
@@ -293,8 +357,29 @@ class ConversationStore:
             "size_bytes": row["size_bytes"],
             "char_count": row["char_count"],
             "chunk_count": row["chunk_count"],
-            "source_mime": row["source_mime"] or "text/markdown",
+            "source_mime": mime,
+            "source_type": raw_type,
+            "source_url": str(row["source_url"] or "") if "source_url" in keys else "",
+            "enabled": bool(row["enabled"]) if "enabled" in keys else True,
             "created_at": row["created_at"],
+        }
+
+    @staticmethod
+    def _note(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            structured = json.loads(row["structured_json"] or "{}")
+        except json.JSONDecodeError:
+            structured = {}
+        return {
+            "id": row["id"],
+            "object": "notebook.note",
+            "conversation_id": row["conversation_id"],
+            "kind": row["kind"] or "note",
+            "title": row["title"],
+            "content": row["content"],
+            "structured": structured if isinstance(structured, dict) else {},
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
         }
 
     @staticmethod
@@ -460,21 +545,119 @@ class ConversationStore:
                           (SELECT COUNT(*) FROM messages m
                            WHERE m.conversation_id = c.id) AS message_count,
                           (SELECT COUNT(*) FROM documents d
-                           WHERE d.conversation_id = c.id) AS document_count
+                           WHERE d.conversation_id = c.id) AS document_count,
+                          (SELECT COUNT(*) FROM documents d
+                           WHERE d.conversation_id = c.id AND d.enabled = 1) AS enabled_document_count,
+                          (SELECT COUNT(*) FROM notes n
+                           WHERE n.conversation_id = c.id) AS note_count
                    FROM conversations c
                    WHERE c.client_id = ?
-                     AND ((SELECT COUNT(*) FROM messages m
-                           WHERE m.conversation_id = c.id) > 0
+                     AND (c.is_notebook = 1
+                          OR (SELECT COUNT(*) FROM messages m
+                              WHERE m.conversation_id = c.id) > 0
                           OR (SELECT COUNT(*) FROM documents d
-                              WHERE d.conversation_id = c.id) > 0)
+                              WHERE d.conversation_id = c.id) > 0
+                          OR (SELECT COUNT(*) FROM notes n
+                              WHERE n.conversation_id = c.id) > 0)
                    ORDER BY c.updated_at DESC
                    LIMIT ?""",
                 (owner, limit),
             ).fetchall()
             return [
-                self._conversation(row, row["message_count"], row["document_count"])
+                self._conversation(
+                    row,
+                    row["message_count"],
+                    row["document_count"],
+                    row["note_count"],
+                    row["enabled_document_count"],
+                )
                 for row in rows
             ]
+
+    def create_notebook(
+        self,
+        client_id: str,
+        title: str = "未命名研究本",
+        conversation_id: str = "",
+    ) -> dict[str, Any]:
+        identity = (
+            _identity(conversation_id, "conversation id")
+            if str(conversation_id or "").strip()
+            else new_conversation_id()
+        )
+        owner = _identity(client_id, "client id")
+        clean_title = " ".join(str(title or "").split()).strip()[:80] or "未命名研究本"
+        timestamp = _now()
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT * FROM conversations WHERE id = ?", (identity,)
+            ).fetchone()
+            if existing is not None:
+                if existing["client_id"] != owner:
+                    raise PermissionError("conversation belongs to another client")
+                connection.execute(
+                    "UPDATE conversations SET is_notebook = 1, title = ?, updated_at = ? WHERE id = ?",
+                    (
+                        clean_title if existing["title"] == "新的对话" else existing["title"],
+                        timestamp,
+                        identity,
+                    ),
+                )
+            else:
+                connection.execute(
+                    """INSERT INTO conversations
+                       (id, client_id, title, created_at, updated_at, is_notebook)
+                       VALUES (?, ?, ?, ?, ?, 1)""",
+                    (identity, owner, clean_title, timestamp, timestamp),
+                )
+            row = connection.execute(
+                "SELECT * FROM conversations WHERE id = ?", (identity,)
+            ).fetchone()
+            msg_count = connection.execute(
+                "SELECT COUNT(*) FROM messages WHERE conversation_id = ?", (identity,)
+            ).fetchone()[0]
+            doc_count = connection.execute(
+                "SELECT COUNT(*) FROM documents WHERE conversation_id = ?", (identity,)
+            ).fetchone()[0]
+            note_count = connection.execute(
+                "SELECT COUNT(*) FROM notes WHERE conversation_id = ?", (identity,)
+            ).fetchone()[0]
+            return self._conversation(row, msg_count, doc_count, note_count)
+
+    def rename_conversation(
+        self, conversation_id: str, client_id: str, title: str
+    ) -> dict[str, Any]:
+        identity = _identity(conversation_id, "conversation id")
+        owner = _identity(client_id, "client id")
+        clean_title = " ".join(str(title or "").split()).strip()[:80]
+        if not clean_title:
+            raise ValueError("title cannot be empty")
+        timestamp = _now()
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM conversations WHERE id = ? AND client_id = ?",
+                (identity, owner),
+            ).fetchone()
+            if row is None:
+                raise KeyError("conversation not found")
+            connection.execute(
+                "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+                (clean_title, timestamp, identity),
+            )
+        return self.get(identity, owner)
+
+    def delete_conversation(self, conversation_id: str, client_id: str) -> bool:
+        identity = _identity(conversation_id, "conversation id")
+        owner = _identity(client_id, "client id")
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "DELETE FROM conversations WHERE id = ? AND client_id = ?",
+                (identity, owner),
+            )
+            return cursor.rowcount > 0
 
     def get(self, conversation_id: str, client_id: str) -> dict[str, Any]:
         identity = _identity(conversation_id, "conversation id")
@@ -490,12 +673,23 @@ class ConversationStore:
                 "SELECT * FROM messages WHERE conversation_id = ? ORDER BY ordinal",
                 (identity,),
             ).fetchall()
-            conversation = self._conversation(row, len(message_rows))
-            items = [self._message(item) for item in message_rows]
             document_rows = connection.execute(
                 f"SELECT {_DOCUMENT_META_COLUMNS} FROM documents WHERE conversation_id = ? ORDER BY created_at",
                 (identity,),
             ).fetchall()
+            note_rows = connection.execute(
+                "SELECT * FROM notes WHERE conversation_id = ? ORDER BY updated_at DESC",
+                (identity,),
+            ).fetchall()
+            enabled_count = sum(1 for item in document_rows if bool(item["enabled"]))
+            conversation = self._conversation(
+                row,
+                len(message_rows),
+                len(document_rows),
+                len(note_rows),
+                enabled_count,
+            )
+            items = [self._message(item) for item in message_rows]
             if document_rows:
                 chunk_rows = connection.execute(
                     "SELECT document_id, ordinal, content FROM document_chunks WHERE conversation_id = ?",
@@ -520,7 +714,7 @@ class ConversationStore:
                                 src["content"] = text[:3600]
             conversation["items"] = items
             conversation["documents"] = [self._document(item) for item in document_rows]
-            conversation["document_count"] = len(document_rows)
+            conversation["notes"] = [self._note(item) for item in note_rows]
             return conversation
 
     def history(
@@ -597,7 +791,8 @@ class ConversationStore:
                 with self._lock, self._session() as connection:
                     existing = connection.execute(
                         f"""SELECT d.id, d.conversation_id, d.filename, d.size_bytes,
-                                   d.char_count, d.chunk_count, d.source_mime, d.created_at
+                                   d.char_count, d.chunk_count, d.source_mime,
+                                   d.source_type, d.source_url, d.enabled, d.created_at
                             FROM documents d
                             JOIN conversations c ON c.id = d.conversation_id
                             WHERE d.conversation_id = ? AND c.client_id = ?
@@ -634,6 +829,8 @@ class ConversationStore:
         prepared: PreparedDocument,
         *,
         chunk_chars: int,
+        source_type: str = "",
+        source_url: str = "",
     ) -> dict[str, Any]:
         """Persist a validated document that has already been converted."""
 
@@ -645,6 +842,16 @@ class ConversationStore:
         if not chunks:
             raise ValueError("document has no readable content")
         digest = hashlib.sha256(prepared.source_bytes).hexdigest()
+        resolved_type = source_type or (
+            "pdf"
+            if prepared.source_mime == "application/pdf"
+            else "web"
+            if prepared.source_mime == "text/html"
+            else "text"
+            if prepared.source_mime == "text/plain"
+            else "markdown"
+        )
+        clean_url = str(source_url or "").strip()[:1000]
         with self._lock, self._session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             conversation = connection.execute(
@@ -664,8 +871,9 @@ class ConversationStore:
             connection.execute(
                 """INSERT INTO documents
                    (id, conversation_id, filename, content, sha256, size_bytes,
-                    char_count, chunk_count, source_mime, source_blob, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    char_count, chunk_count, source_mime, source_blob,
+                    source_type, source_url, enabled, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
                 (
                     document_id,
                     identity,
@@ -681,6 +889,8 @@ class ConversationStore:
                         if prepared.source_mime == "application/pdf"
                         else None
                     ),
+                    resolved_type,
+                    clean_url,
                     timestamp,
                 ),
             )
@@ -710,6 +920,290 @@ class ConversationStore:
             ).fetchone()
             return self._document(row)
 
+    def add_web_source(
+        self,
+        conversation_id: str,
+        client_id: str,
+        *,
+        url: str,
+        title: str,
+        content: str,
+        chunk_chars: int,
+        max_bytes: int = 2_000_000,
+    ) -> dict[str, Any]:
+        clean_url = str(url or "").strip()
+        if not clean_url.startswith(("http://", "https://")):
+            raise ValueError("invalid web source URL")
+        clean_body = (
+            str(content or "").replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        )
+        if not clean_body:
+            raise ValueError("web source has no readable content")
+        clean_title = (
+            " ".join(str(title or "").replace("\x00", " ").split()).strip()[:140]
+            or clean_url[:140]
+        )
+        safe_name = re.sub(r'[\\/\r\n\x00]+', " ", clean_title).strip().lstrip(".") or "网页资料"
+        markdown = f"# {clean_title}\n\n来源链接：{clean_url}\n\n{clean_body}"
+        encoded = markdown.encode("utf-8")
+        if len(encoded) > max_bytes:
+            markdown = markdown[: max_bytes // 3]
+            encoded = markdown.encode("utf-8")
+        prepared = PreparedDocument(
+            filename=safe_name[:160],
+            markdown=markdown,
+            source_bytes=encoded,
+            source_mime="text/html",
+        )
+        return self.add_prepared_document(
+            conversation_id,
+            client_id,
+            prepared,
+            chunk_chars=chunk_chars,
+            source_type="web",
+            source_url=clean_url,
+        )
+
+    def get_document(
+        self, conversation_id: str, client_id: str, document_id: str
+    ) -> dict[str, Any]:
+        identity = _identity(conversation_id, "conversation id")
+        owner = _identity(client_id, "client id")
+        doc_ident = _identity(document_id, "document id")
+        with self._lock, self._session() as connection:
+            conv = connection.execute(
+                "SELECT 1 FROM conversations WHERE id = ? AND client_id = ?",
+                (identity, owner),
+            ).fetchone()
+            if conv is None:
+                raise PermissionError("conversation is unavailable")
+            row = connection.execute(
+                f"SELECT {_DOCUMENT_META_COLUMNS}, content FROM documents WHERE id = ? AND conversation_id = ?",
+                (doc_ident, identity),
+            ).fetchone()
+            if row is None:
+                raise KeyError("document not found")
+            chunks = connection.execute(
+                "SELECT ordinal, heading, content FROM document_chunks WHERE document_id = ? ORDER BY ordinal",
+                (doc_ident,),
+            ).fetchall()
+            payload = self._document(row)
+            payload["content"] = str(row["content"] or "")
+            payload["chunks"] = [
+                {
+                    "ordinal": int(c["ordinal"]),
+                    "heading": str(c["heading"] or ""),
+                    "content": str(c["content"] or ""),
+                    "url": f"document://{doc_ident}#chunk-{int(c['ordinal']) + 1}",
+                }
+                for c in chunks
+            ]
+            return payload
+
+    def set_document_enabled(
+        self, conversation_id: str, client_id: str, document_id: str, enabled: bool
+    ) -> dict[str, Any]:
+        identity = _identity(conversation_id, "conversation id")
+        owner = _identity(client_id, "client id")
+        doc_ident = _identity(document_id, "document id")
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            conv = connection.execute(
+                "SELECT 1 FROM conversations WHERE id = ? AND client_id = ?",
+                (identity, owner),
+            ).fetchone()
+            if conv is None:
+                raise PermissionError("conversation is unavailable")
+            cursor = connection.execute(
+                "UPDATE documents SET enabled = ? WHERE id = ? AND conversation_id = ?",
+                (1 if enabled else 0, doc_ident, identity),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError("document not found")
+            row = connection.execute(
+                f"SELECT {_DOCUMENT_META_COLUMNS} FROM documents WHERE id = ?",
+                (doc_ident,),
+            ).fetchone()
+            return self._document(row)
+
+    def delete_document(
+        self, conversation_id: str, client_id: str, document_id: str
+    ) -> bool:
+        identity = _identity(conversation_id, "conversation id")
+        owner = _identity(client_id, "client id")
+        doc_ident = _identity(document_id, "document id")
+        timestamp = _now()
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            conv = connection.execute(
+                "SELECT 1 FROM conversations WHERE id = ? AND client_id = ?",
+                (identity, owner),
+            ).fetchone()
+            if conv is None:
+                raise PermissionError("conversation is unavailable")
+            cursor = connection.execute(
+                "DELETE FROM documents WHERE id = ? AND conversation_id = ?",
+                (doc_ident, identity),
+            )
+            if cursor.rowcount > 0:
+                connection.execute(
+                    "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                    (timestamp, identity),
+                )
+                return True
+            return False
+
+    def add_note(
+        self,
+        conversation_id: str,
+        client_id: str,
+        *,
+        title: str,
+        content: str,
+        kind: str = "note",
+        structured: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        identity = _identity(conversation_id, "conversation id")
+        owner = _identity(client_id, "client id")
+        clean_kind = str(kind or "note").strip().casefold()
+        if clean_kind not in _NOTE_TYPES:
+            clean_kind = "note"
+        clean_content = str(content or "").replace("\x00", "").strip()
+        if not clean_content:
+            raise ValueError("note content cannot be empty")
+        clean_title = " ".join(str(title or "").split()).strip()[:120] or clean_content.splitlines()[0][:60]
+        note_id = f"note_{uuid.uuid4().hex}"
+        timestamp = _now()
+        structured_text = json.dumps(structured or {}, ensure_ascii=False)
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            conv = connection.execute(
+                "SELECT 1 FROM conversations WHERE id = ? AND client_id = ?",
+                (identity, owner),
+            ).fetchone()
+            if conv is None:
+                raise PermissionError("conversation is unavailable")
+            connection.execute(
+                """INSERT INTO notes
+                   (id, conversation_id, kind, title, content, structured_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    note_id,
+                    identity,
+                    clean_kind,
+                    clean_title,
+                    clean_content,
+                    structured_text,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            connection.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (timestamp, identity),
+            )
+            row = connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (note_id,)
+            ).fetchone()
+            return self._note(row)
+
+    def update_note(
+        self,
+        conversation_id: str,
+        client_id: str,
+        note_id: str,
+        *,
+        title: str | None = None,
+        content: str | None = None,
+    ) -> dict[str, Any]:
+        identity = _identity(conversation_id, "conversation id")
+        owner = _identity(client_id, "client id")
+        note_ident = _identity(note_id, "note id")
+        timestamp = _now()
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            conv = connection.execute(
+                "SELECT 1 FROM conversations WHERE id = ? AND client_id = ?",
+                (identity, owner),
+            ).fetchone()
+            if conv is None:
+                raise PermissionError("conversation is unavailable")
+            existing = connection.execute(
+                "SELECT * FROM notes WHERE id = ? AND conversation_id = ?",
+                (note_ident, identity),
+            ).fetchone()
+            if existing is None:
+                raise KeyError("note not found")
+            new_title = (
+                " ".join(str(title).split()).strip()[:120]
+                if title is not None
+                else existing["title"]
+            ) or existing["title"]
+            new_content = (
+                str(content).replace("\x00", "").strip()
+                if content is not None
+                else existing["content"]
+            )
+            if not new_content:
+                raise ValueError("note content cannot be empty")
+            connection.execute(
+                "UPDATE notes SET title = ?, content = ?, updated_at = ? WHERE id = ?",
+                (new_title, new_content, timestamp, note_ident),
+            )
+            connection.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (timestamp, identity),
+            )
+            row = connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (note_ident,)
+            ).fetchone()
+            return self._note(row)
+
+    def list_notes(
+        self, conversation_id: str, client_id: str
+    ) -> list[dict[str, Any]]:
+        identity = _identity(conversation_id, "conversation id")
+        owner = _identity(client_id, "client id")
+        with self._lock, self._session() as connection:
+            conv = connection.execute(
+                "SELECT 1 FROM conversations WHERE id = ? AND client_id = ?",
+                (identity, owner),
+            ).fetchone()
+            if conv is None:
+                raise PermissionError("conversation is unavailable")
+            rows = connection.execute(
+                "SELECT * FROM notes WHERE conversation_id = ? ORDER BY updated_at DESC",
+                (identity,),
+            ).fetchall()
+            return [self._note(row) for row in rows]
+
+    def delete_note(
+        self, conversation_id: str, client_id: str, note_id: str
+    ) -> bool:
+        identity = _identity(conversation_id, "conversation id")
+        owner = _identity(client_id, "client id")
+        note_ident = _identity(note_id, "note id")
+        timestamp = _now()
+        with self._lock, self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            conv = connection.execute(
+                "SELECT 1 FROM conversations WHERE id = ? AND client_id = ?",
+                (identity, owner),
+            ).fetchone()
+            if conv is None:
+                raise PermissionError("conversation is unavailable")
+            cursor = connection.execute(
+                "DELETE FROM notes WHERE id = ? AND conversation_id = ?",
+                (note_ident, identity),
+            )
+            if cursor.rowcount > 0:
+                connection.execute(
+                    "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                    (timestamp, identity),
+                )
+                return True
+            return False
+
     def list_documents(
         self, conversation_id: str, client_id: str
     ) -> list[dict[str, Any]]:
@@ -722,17 +1216,36 @@ class ConversationStore:
         client_id: str,
         query: str,
         limit: int,
+        *,
+        document_ids: list[str] | None = None,
     ) -> list[MarkdownPassage]:
-        passages = self.document_passages(conversation_id, client_id)
+        passages = self.document_passages(
+            conversation_id, client_id, document_ids=document_ids
+        )
         return rank_markdown_passages(query, passages, limit)
 
     def document_passages(
-        self, conversation_id: str, client_id: str
+        self,
+        conversation_id: str,
+        client_id: str,
+        *,
+        enabled_only: bool = True,
+        document_ids: list[str] | None = None,
     ) -> list[MarkdownPassage]:
-        """Load all attached-document passages in document and page order."""
+        """Load attached-document passages in document and page order."""
 
         identity = _identity(conversation_id, "conversation id")
         owner = _identity(client_id, "client id")
+        if document_ids is not None:
+            clean_ids = [
+                _identity(did, "document id")
+                for did in document_ids
+                if str(did or "").strip()
+            ]
+            if not clean_ids:
+                return []
+        else:
+            clean_ids = None
         with self._lock, self._session() as connection:
             conversation = connection.execute(
                 "SELECT 1 FROM conversations WHERE id = ? AND client_id = ?",
@@ -740,15 +1253,37 @@ class ConversationStore:
             ).fetchone()
             if conversation is None:
                 raise PermissionError("conversation is unavailable")
-            rows = connection.execute(
-                """SELECT d.id AS document_id, d.filename, c.ordinal,
-                          c.heading, c.content
-                   FROM document_chunks c
-                   JOIN documents d ON d.id = c.document_id
-                   WHERE c.conversation_id = ?
-                   ORDER BY d.created_at, c.ordinal""",
-                (identity,),
-            ).fetchall()
+            if clean_ids is not None:
+                placeholders = ",".join("?" for _ in clean_ids)
+                rows = connection.execute(
+                    f"""SELECT d.id AS document_id, d.filename, d.source_url, c.ordinal,
+                               c.heading, c.content
+                        FROM document_chunks c
+                        JOIN documents d ON d.id = c.document_id
+                        WHERE c.conversation_id = ? AND d.id IN ({placeholders})
+                        ORDER BY d.created_at, c.ordinal""",
+                    (identity, *clean_ids),
+                ).fetchall()
+            elif enabled_only:
+                rows = connection.execute(
+                    """SELECT d.id AS document_id, d.filename, d.source_url, c.ordinal,
+                              c.heading, c.content
+                       FROM document_chunks c
+                       JOIN documents d ON d.id = c.document_id
+                       WHERE c.conversation_id = ? AND d.enabled = 1
+                       ORDER BY d.created_at, c.ordinal""",
+                    (identity,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT d.id AS document_id, d.filename, d.source_url, c.ordinal,
+                              c.heading, c.content
+                       FROM document_chunks c
+                       JOIN documents d ON d.id = c.document_id
+                       WHERE c.conversation_id = ?
+                       ORDER BY d.created_at, c.ordinal""",
+                    (identity,),
+                ).fetchall()
         return [
             MarkdownPassage(
                 document_id=row["document_id"],
@@ -756,6 +1291,7 @@ class ConversationStore:
                 ordinal=row["ordinal"],
                 heading=row["heading"],
                 content=row["content"],
+                source_url=str(row["source_url"] or ""),
             )
             for row in rows
         ]

@@ -35,8 +35,10 @@ from .documents import (
     rank_markdown_passages,
 )
 from .jobs import router as jobs_router
-from .models import SearchReaderError
+from .models import SearchHit, SearchReaderError
 from .pipeline import SearchReaderPipeline
+from .retrieval import fetch_page, normalize_url
+from .studio import NotebookStudio
 from .tracing import recent_traces, session_records
 
 _DOCUMENT_CONTEXT_REFERENCE_RE = re.compile(
@@ -50,6 +52,8 @@ class AnswerRequest(BaseModel):
     session_id: str = Field(default="", max_length=128)
     conversation_id: str = Field(default="", max_length=128)
     client_id: str = Field(default="", max_length=128)
+    scope_mode: str = Field(default="auto", max_length=32)
+    source_ids: list[str] | None = Field(default=None, max_length=120)
 
 
 class AgentDemoRequest(BaseModel):
@@ -88,6 +92,75 @@ class DocumentUploadRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=180)
     content: str = Field(default="", max_length=30_000_000)
     content_base64: str = Field(default="", max_length=70_000_000)
+
+
+class NotebookCreateRequest(BaseModel):
+    client_id: str = Field(min_length=8, max_length=128)
+    title: str = Field(default="新建研究本", max_length=120)
+    conversation_id: str = Field(default="", max_length=128)
+
+
+class ConversationRenameRequest(BaseModel):
+    client_id: str = Field(min_length=8, max_length=128)
+    conversation_id: str = Field(min_length=8, max_length=128)
+    title: str = Field(min_length=1, max_length=120)
+
+
+class DocumentUrlIngestRequest(BaseModel):
+    client_id: str = Field(min_length=8, max_length=128)
+    conversation_id: str = Field(min_length=8, max_length=128)
+    url: str = Field(min_length=8, max_length=1000)
+    title: str = Field(default="", max_length=240)
+    content: str = Field(default="", max_length=2_000_000)
+
+
+class DocumentAccessRequest(BaseModel):
+    client_id: str = Field(min_length=8, max_length=128)
+    conversation_id: str = Field(min_length=8, max_length=128)
+    document_id: str = Field(min_length=8, max_length=128)
+
+
+class DocumentToggleRequest(BaseModel):
+    client_id: str = Field(min_length=8, max_length=128)
+    conversation_id: str = Field(min_length=8, max_length=128)
+    document_id: str = Field(min_length=8, max_length=128)
+    enabled: bool = True
+
+
+class NoteCreateRequest(BaseModel):
+    client_id: str = Field(min_length=8, max_length=128)
+    conversation_id: str = Field(min_length=8, max_length=128)
+    title: str = Field(default="", max_length=160)
+    content: str = Field(min_length=1, max_length=500_000)
+    kind: str = Field(default="note", max_length=32)
+    structured: dict[str, Any] = Field(default_factory=dict)
+
+
+class NoteUpdateRequest(BaseModel):
+    client_id: str = Field(min_length=8, max_length=128)
+    conversation_id: str = Field(min_length=8, max_length=128)
+    note_id: str = Field(min_length=8, max_length=128)
+    title: str | None = Field(default=None, max_length=160)
+    content: str | None = Field(default=None, max_length=500_000)
+
+
+class NoteAccessRequest(BaseModel):
+    client_id: str = Field(min_length=8, max_length=128)
+    conversation_id: str = Field(min_length=8, max_length=128)
+    note_id: str = Field(min_length=8, max_length=128)
+
+
+class StudioRunRequest(BaseModel):
+    client_id: str = Field(default="", max_length=128)
+    conversation_id: str = Field(default="", max_length=128)
+    kind: str = Field(min_length=3, max_length=32)
+    focus: str = Field(default="", max_length=4000)
+    draft_text: str = Field(default="", max_length=100_000)
+    dimensions: list[str] = Field(default_factory=list, max_length=8)
+    subjects: list[str] = Field(default_factory=list, max_length=10)
+    scope_mode: str = Field(default="sources_only", max_length=32)
+    source_ids: list[str] | None = Field(default=None, max_length=120)
+    save_note: bool = True
 
 
 @asynccontextmanager
@@ -175,11 +248,25 @@ def _select_document_passages(
     client_id: str,
     question: str,
     history: list[dict[str, Any]],
+    source_ids: list[str] | None = None,
+    scope_mode: str = "auto",
 ) -> list[MarkdownPassage]:
     settings = get_settings()
-    passages = store.document_passages(conversation_id, client_id)
+    if source_ids is not None:
+        passages = store.document_passages(
+            conversation_id, client_id, document_ids=source_ids
+        )
+    else:
+        passages = store.document_passages(conversation_id, client_id)
     if not passages:
         return []
+    # When explicitly reading selected Notebook sources within the parallel chunk budget,
+    # feed all selected chunks directly to RWKV without lexical pre-dropping.
+    if (
+        scope_mode in {"sources_only", "sources_and_web"}
+        and len(passages) <= settings.document_full_read_max_chunks
+    ):
+        return passages
     if full_document_read_requested(question):
         return limit_full_document_passages(
             passages, settings.document_full_read_max_chunks
@@ -190,9 +277,12 @@ def _select_document_passages(
         else []
     )
     document_query = " ".join([*context_questions, question])
-    return rank_markdown_passages(
-        document_query, passages, settings.document_max_chunks
+    chunk_limit = (
+        max(settings.document_max_chunks, min(8, settings.document_full_read_max_chunks))
+        if scope_mode in {"sources_only", "sources_and_web"}
+        else settings.document_max_chunks
     )
+    return rank_markdown_passages(document_query, passages, chunk_limit)
 
 
 def _request_identity(request: Request) -> str:
@@ -322,17 +412,22 @@ async def _answer(
     conversation_history: list[dict[str, Any]] | None = None,
     conversation_id: str = "",
     client_id: str = "",
+    scope_mode: str = "auto",
+    source_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     clean_client = _reject_reserved_client_id(client_id)
+    extra_kwargs = {"scope_mode": scope_mode} if scope_mode and scope_mode != "auto" else {}
     try:
         if not clean_client:
             identity = conversation_id or session_id or ""
             result = await run_in_threadpool(
-                _new_pipeline().answer,
-                question,
-                None,
-                identity,
-                conversation_history or [],
+                lambda: _new_pipeline().answer(
+                    question,
+                    None,
+                    identity,
+                    conversation_history or [],
+                    **extra_kwargs,
+                )
             )
             payload = result.to_dict()
             if identity:
@@ -355,16 +450,28 @@ async def _answer(
             settings.conversation_turns,
             query=question,
         )
-        document_passages = _select_document_passages(
-            store, identity, owner, question, history
+        document_passages = (
+            []
+            if scope_mode == "web_only"
+            else _select_document_passages(
+                store,
+                identity,
+                owner,
+                question,
+                history,
+                source_ids=source_ids,
+                scope_mode=scope_mode,
+            )
         )
         result = await run_in_threadpool(
-            _new_pipeline().answer,
-            question,
-            None,
-            identity,
-            history,
-            document_passages,
+            lambda: _new_pipeline().answer(
+                question,
+                None,
+                identity,
+                history,
+                document_passages,
+                **extra_kwargs,
+            )
         )
         payload = result.to_dict()
         payload["conversation_id"] = identity
@@ -386,6 +493,8 @@ def _answer_events(
     conversation_id: str = "",
     client_id: str = "",
     cancel_event: threading.Event | None = None,
+    scope_mode: str = "auto",
+    source_ids: list[str] | None = None,
 ) -> Iterator[str]:
     events: queue.Queue[dict[str, Any]] = queue.Queue()
     stream_closed = threading.Event()
@@ -428,15 +537,29 @@ def _answer_events(
                     settings.conversation_turns,
                     query=question,
                 )
-                document_passages = _select_document_passages(
-                    store, identity, clean_client, question, history
+                document_passages = (
+                    []
+                    if scope_mode == "web_only"
+                    else _select_document_passages(
+                        store,
+                        identity,
+                        clean_client,
+                        question,
+                        history,
+                        source_ids=source_ids,
+                        scope_mode=scope_mode,
+                    )
                 )
             else:
                 identity = conversation_id or session_id or ""
                 store = None
                 history = []
                 document_passages = []
-            result = _new_pipeline().answer(
+            pipeline = _new_pipeline()
+            if hasattr(pipeline, "reader"):
+                pipeline.reader.call_observer = lambda ev: push({"type": "call", **ev})
+            extra_kwargs = {"scope_mode": scope_mode} if scope_mode and scope_mode != "auto" else {}
+            result = pipeline.answer(
                 question,
                 on_progress=progress,
                 on_delta=delta,
@@ -444,6 +567,7 @@ def _answer_events(
                 session_id=identity,
                 conversation_history=history,
                 document_passages=document_passages,
+                **extra_kwargs,
             )
             payload = result.to_dict()
             if identity:
@@ -496,6 +620,8 @@ def _start_answer_events_async(
     conversation_id: str = "",
     client_id: str = "",
     release_slot: Any = None,
+    scope_mode: str = "auto",
+    source_ids: list[str] | None = None,
 ) -> AsyncIterator[str]:
     """Start the background answer worker eagerly so unconsumed streams cannot leak slots."""
 
@@ -543,15 +669,29 @@ def _start_answer_events_async(
                     settings.conversation_turns,
                     query=question,
                 )
-                document_passages = _select_document_passages(
-                    store, identity, clean_client, question, history
+                document_passages = (
+                    []
+                    if scope_mode == "web_only"
+                    else _select_document_passages(
+                        store,
+                        identity,
+                        clean_client,
+                        question,
+                        history,
+                        source_ids=source_ids,
+                        scope_mode=scope_mode,
+                    )
                 )
             else:
                 identity = conversation_id or session_id or ""
                 store = None
                 history = []
                 document_passages = []
-            result = _new_pipeline().answer(
+            pipeline = _new_pipeline()
+            if hasattr(pipeline, "reader"):
+                pipeline.reader.call_observer = lambda ev: push({"type": "call", **ev})
+            extra_kwargs = {"scope_mode": scope_mode} if scope_mode and scope_mode != "auto" else {}
+            result = pipeline.answer(
                 question,
                 on_progress=progress,
                 on_delta=delta,
@@ -559,6 +699,7 @@ def _start_answer_events_async(
                 session_id=identity,
                 conversation_history=history,
                 document_passages=document_passages,
+                **extra_kwargs,
             )
             payload = result.to_dict()
             if identity:
@@ -717,6 +858,8 @@ async def answer(payload: AnswerRequest, request: Request) -> dict[str, Any]:
             payload.session_id,
             conversation_id=payload.conversation_id,
             client_id=payload.client_id,
+            scope_mode=payload.scope_mode,
+            source_ids=payload.source_ids,
         )
     finally:
         _release_request_slot()
@@ -743,6 +886,8 @@ async def answer_stream(payload: AnswerRequest, request: Request) -> StreamingRe
             payload.conversation_id,
             payload.client_id,
             release_slot=release_once,
+            scope_mode=payload.scope_mode,
+            source_ids=payload.source_ids,
         )
     except BaseException:
         release_once()
@@ -965,6 +1110,379 @@ def list_documents(request: ConversationAccessRequest) -> dict[str, Any]:
     except (KeyError, PermissionError, ValueError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"object": "list", "data": documents}
+
+
+@app.post("/v1/notebooks/create")
+def create_notebook(request: NotebookCreateRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    try:
+        return _conversation_store().create_notebook(
+            request.client_id,
+            title=request.title,
+            conversation_id=request.conversation_id,
+        )
+    except (PermissionError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/conversations/rename")
+def rename_conversation(request: ConversationRenameRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    try:
+        return _conversation_store().rename_conversation(
+            request.conversation_id, request.client_id, request.title
+        )
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/conversations/delete")
+def delete_conversation(request: ConversationAccessRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    try:
+        deleted = _conversation_store().delete_conversation(
+            request.conversation_id, request.client_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"deleted": deleted, "conversation_id": request.conversation_id}
+
+
+def _ingest_url_sync(body: DocumentUrlIngestRequest) -> dict[str, Any]:
+    settings = get_settings()
+    store = _conversation_store()
+    normalized = normalize_url(body.url)
+    if not normalized:
+        raise ValueError("请输入合法的 HTTP/HTTPS 公开网页链接")
+    title = body.title.strip()
+    content = body.content.strip()
+    if not content:
+        hit = fetch_page(SearchHit(title=title, url=normalized), settings)
+        if hit.error and not hit.content.strip():
+            raise ValueError(f"网页抓取失败：{hit.error}")
+        content = hit.content.strip()
+        title = title or hit.title.strip() or normalized
+        normalized = hit.canonical_url or normalized
+    if not content:
+        raise ValueError("该链接未能提取出可读正文")
+    store.ensure(body.conversation_id, body.client_id)
+    return store.add_web_source(
+        body.conversation_id,
+        body.client_id,
+        url=normalized,
+        title=title or normalized,
+        content=content,
+        chunk_chars=settings.document_chunk_chars,
+        max_bytes=settings.document_max_bytes,
+    )
+
+
+@app.post("/v1/documents/ingest-url")
+async def ingest_document_url(
+    body: DocumentUrlIngestRequest, http_request: Request
+) -> dict[str, Any]:
+    _enforce_rate_limit(http_request)
+    _reject_reserved_client_id(body.client_id)
+    try:
+        return await run_in_threadpool(_ingest_url_sync, body)
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/documents/get")
+def get_document(request: DocumentAccessRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    try:
+        return _conversation_store().get_document(
+            request.conversation_id, request.client_id, request.document_id
+        )
+    except (KeyError, PermissionError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/v1/documents/toggle")
+def toggle_document(request: DocumentToggleRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    try:
+        return _conversation_store().set_document_enabled(
+            request.conversation_id,
+            request.client_id,
+            request.document_id,
+            request.enabled,
+        )
+    except (KeyError, PermissionError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/v1/documents/delete")
+def delete_document(request: DocumentAccessRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    try:
+        deleted = _conversation_store().delete_document(
+            request.conversation_id, request.client_id, request.document_id
+        )
+    except (PermissionError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"deleted": deleted, "document_id": request.document_id}
+
+
+@app.post("/v1/notes/list")
+def list_notes(request: ConversationAccessRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    try:
+        notes = _conversation_store().list_notes(
+            request.conversation_id, request.client_id
+        )
+    except (PermissionError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"object": "list", "data": notes}
+
+
+@app.post("/v1/notes/create")
+def create_note(request: NoteCreateRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    store = _conversation_store()
+    try:
+        store.ensure(request.conversation_id, request.client_id)
+        return store.add_note(
+            request.conversation_id,
+            request.client_id,
+            title=request.title,
+            content=request.content,
+            kind=request.kind,
+            structured=request.structured,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/notes/update")
+def update_note(request: NoteUpdateRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    try:
+        return _conversation_store().update_note(
+            request.conversation_id,
+            request.client_id,
+            request.note_id,
+            title=request.title,
+            content=request.content,
+        )
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/notes/delete")
+def delete_note(request: NoteAccessRequest) -> dict[str, Any]:
+    _reject_reserved_client_id(request.client_id)
+    try:
+        deleted = _conversation_store().delete_note(
+            request.conversation_id, request.client_id, request.note_id
+        )
+    except (PermissionError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"deleted": deleted, "note_id": request.note_id}
+
+
+def _new_studio() -> NotebookStudio:
+    return NotebookStudio(get_settings())
+
+
+def _execute_studio_workflow(
+    payload: StudioRunRequest,
+    *,
+    on_progress: Any = None,
+    on_call: Any = None,
+) -> dict[str, Any]:
+    clean_kind = payload.kind.strip().casefold()
+    if clean_kind not in {"briefing", "matrix", "fact_check"}:
+        raise SearchReaderError("input", f"不支持的研读工坊类型：{payload.kind}")
+    clean_client = str(payload.client_id or "").strip()
+    if clean_client.casefold() in _RESERVED_CLIENT_IDS:
+        raise PermissionError("invalid client_id")
+    store = _conversation_store() if clean_client and payload.conversation_id else None
+    passages: list[MarkdownPassage] = []
+    if store is not None:
+        store.ensure(payload.conversation_id, clean_client)
+        if payload.scope_mode != "web_only":
+            if payload.source_ids is not None:
+                passages = store.document_passages(
+                    payload.conversation_id, clean_client, document_ids=payload.source_ids
+                )
+            else:
+                passages = store.document_passages(payload.conversation_id, clean_client)
+
+    studio = _new_studio()
+    if on_call is not None and hasattr(studio, "reader"):
+        studio.reader.call_observer = on_call
+    try:
+        if clean_kind == "briefing":
+            result = studio.run_briefing(
+                passages,
+                focus=payload.focus,
+                scope_mode=payload.scope_mode,
+                on_progress=on_progress,
+            )
+        elif clean_kind == "matrix":
+            result = studio.run_matrix(
+                passages,
+                dimensions=payload.dimensions,
+                subjects=payload.subjects,
+                topic=payload.focus,
+                scope_mode=payload.scope_mode,
+                on_progress=on_progress,
+            )
+        else:
+            result = studio.run_fact_check(
+                payload.draft_text or payload.focus,
+                passages,
+                scope_mode=payload.scope_mode,
+                on_progress=on_progress,
+            )
+    finally:
+        studio.close()
+
+    if store is not None and payload.save_note and result.get("answer"):
+        saved_note = store.add_note(
+            payload.conversation_id,
+            clean_client,
+            title=str(result.get("title") or "研读产物"),
+            content=str(result["answer"]),
+            kind=clean_kind,
+            structured={
+                **(result.get("structured") or {}),
+                "sources": [
+                    {
+                        "source_id": s.get("source_id"),
+                        "title": s.get("title"),
+                        "url": s.get("url"),
+                        "canonical_url": s.get("canonical_url") or "",
+                        "excerpt": str(s.get("content") or s.get("snippet") or "")[:900],
+                    }
+                    for s in (result.get("sources") or [])[:24]
+                ],
+                "timings_ms": result.get("timings_ms") or {},
+            },
+        )
+        result["note"] = saved_note
+    if payload.conversation_id:
+        result["conversation_id"] = payload.conversation_id
+    return result
+
+
+@app.post("/v1/studio/run")
+async def studio_run(payload: StudioRunRequest, request: Request) -> dict[str, Any]:
+    _enforce_rate_limit(request)
+    _reject_reserved_client_id(payload.client_id)
+    settings = get_settings()
+    acquired = await _acquire_request_slot_async(
+        settings.api_max_concurrent_requests,
+        settings.api_queue_timeout_seconds,
+    )
+    if not acquired:
+        raise HTTPException(status_code=503, detail="当前请求较多，请稍后再试")
+    try:
+        return await run_in_threadpool(_execute_studio_workflow, payload)
+    except SearchReaderError as exc:
+        status = 422 if exc.stage == "input" else 502
+        raise HTTPException(
+            status_code=status,
+            detail={"stage": exc.stage, "message": _sanitize_error_message(exc)},
+        ) from exc
+    except (KeyError, PermissionError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        _release_request_slot()
+
+
+@app.post("/v1/studio/stream")
+async def studio_stream(payload: StudioRunRequest, request: Request) -> StreamingResponse:
+    _enforce_rate_limit(request)
+    _reject_reserved_client_id(payload.client_id)
+    settings = get_settings()
+    acquired = await _acquire_request_slot_async(
+        settings.api_max_concurrent_requests,
+        settings.api_queue_timeout_seconds,
+    )
+    if not acquired:
+        raise HTTPException(status_code=503, detail="当前请求较多，请稍后再试")
+    release_once = _make_slot_releaser()
+    loop = asyncio.get_running_loop()
+    events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    stream_closed = threading.Event()
+
+    def push(obj: dict[str, Any]) -> None:
+        if not stream_closed.is_set():
+            try:
+                loop.call_soon_threadsafe(events.put_nowait, obj)
+            except RuntimeError:
+                pass
+
+    def work() -> None:
+        try:
+            res = _execute_studio_workflow(
+                payload,
+                on_progress=lambda stg, det: push({"type": "progress", "stage": stg, "detail": det}),
+                on_call=lambda ev: push({"type": "call", **ev}),
+            )
+            push({"type": "result", "result": res})
+        except SearchReaderError as exc:
+            push(
+                {
+                    "type": "error",
+                    "error": {
+                        "stage": exc.stage,
+                        "message": _sanitize_error_message(exc),
+                    },
+                }
+            )
+        except Exception:  # noqa: BLE001
+            push(
+                {
+                    "type": "error",
+                    "error": {"stage": "unexpected", "message": "研读工坊暂时不可用"},
+                }
+            )
+        finally:
+            release_once()
+
+    try:
+        threading.Thread(target=work, daemon=True).start()
+    except BaseException:
+        release_once()
+        raise
+
+    async def iterate() -> AsyncIterator[str]:
+        try:
+            yield ": " + (" " * 2048) + "\n\n"
+            while True:
+                try:
+                    ev = await asyncio.wait_for(events.get(), timeout=1.0)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                if ev["type"] in {"result", "error"}:
+                    break
+        finally:
+            stream_closed.set()
+
+    return StreamingResponse(
+        iterate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Content-Encoding": "identity",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/v1/chat/completions")

@@ -154,7 +154,7 @@ _DIRECT_COUNTER_OVERRIDE_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _NON_EXECUTION_DIRECT_NEGATION_RE = re.compile(
-    r"(?:不要|别|勿|无需|不用|不)(?:要)?(?:执行|查|查询|搜索|联网|访问|打开)(?:句中|句子|里面|其中|引文|下面|以下)?|"
+    r"(?:不要|别|勿|无需|不用|不)(?:要)?(?:执行|查|查询|搜索|检索|联网|访问|打开)(?:句中|句子|里面|其中|引文|下面|以下)?|"
     r"do\s+not\s+(?:execute|perform|search|look\s+up)|"
     r"don'?t\s+(?:execute|perform|search|look\s+up)",
     flags=re.IGNORECASE,
@@ -2584,6 +2584,20 @@ def _clean_final_answer(value: str) -> str:
         "",
         text,
     )
+    # Salvage no_tool.arguments.reason before stripping stray <tool_call> tags
+    for tc_match in re.finditer(
+        r"<tool_call\b[^>]*>(.*?)</tool_call\s*>",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        try:
+            tc_obj = json.loads(tc_match.group(1).strip(), strict=False)
+            if isinstance(tc_obj, dict) and str(tc_obj.get("name") or "").lower() == "no_tool":
+                args_obj = tc_obj.get("arguments")
+                if isinstance(args_obj, dict) and str(args_obj.get("reason") or "").strip():
+                    text = text.replace(tc_match.group(0), str(args_obj["reason"]).strip())
+        except Exception:  # noqa: BLE001
+            pass
     text = re.sub(
         r"<tool_call\b[^>]*>.*?</tool_call\s*>",
         "",
@@ -3543,7 +3557,8 @@ class RWKVReader:
                 pass  # Observing a call must not affect its result or fallbacks.
 
     def _complete(self, user: str, *, max_tokens: int, stage: str,
-                  observation: dict[str, object] | None = None) -> str:
+                  observation: dict[str, object] | None = None,
+                  thinking_override: bool | None = None) -> str:
         if self.output_locale and stage in _FINAL_MODEL_STAGES and stage != "direct":
             user += f"\n\n回答语言要求：使用 {self.output_locale} 回答正文。"
         call_id = self._next_call_id()
@@ -3562,7 +3577,11 @@ class RWKVReader:
         self._observe_call({**context, "state": "queued",
                             "input_preview": user if len(user) <= 1600 else user[:700] + "\n…\n" + user[-900:]})
         client.on_request = lambda event: self._observe_call({**context, **event})
-        use_thinking = self._thinking_for_stage(stage)
+        use_thinking = (
+            self._thinking_for_stage(stage)
+            if thinking_override is None
+            else bool(thinking_override)
+        )
         with self._call_lock:
             self._inflight_by_url[base_url] = self._inflight_by_url.get(base_url, 0) + 1
         try:
@@ -3664,6 +3683,7 @@ class RWKVReader:
         stage: str,
         on_delta: Callable[[str], None],
         on_reasoning_delta: Callable[[str], None] | None = None,
+        thinking_override: bool | None = None,
     ) -> tuple[str, int]:
         """Stream a final/direct answer with pre-first-delta context retry and full call tracing."""
 
@@ -3672,7 +3692,11 @@ class RWKVReader:
             if stage in _FINAL_MODEL_STAGES
             else self.settings.rwkv_protocol
         )
-        use_thinking = self._thinking_for_stage(stage)
+        use_thinking = (
+            self._thinking_for_stage(stage)
+            if thinking_override is None
+            else bool(thinking_override)
+        )
         output_tokens = max_tokens
         for attempt in range(4):
             call_id = self._next_call_id()
@@ -5781,8 +5805,9 @@ B：无关
                 "这段属于用户要求总结的文档，不要因为问题没有点名具体字段而判为无关。"
                 "只有段落没有实际信息时才写“无相关信息”。"
                 if full_document_read_requested(question)
-                else "只写这一段中能用于回答问题的内容，保留名称、数字和限定条件。"
-                "没有相关内容就只写“无相关信息”。"
+                else "写出这一段中能用于回答或核实问题的内容，保留精确名称、数字、否定/不支持说明和限定条件。"
+                "若本段明确指出不支持、暂未开启、禁止或与问题前提相反的事实（例如问题询问某特性的参数，而本段明确写暂不支持该特性），必须原样摘录该否定事实与实际运行方式，绝不能写“无相关信息”。"
+                "只有本段与问题主体和特性完全无关时才写“无相关信息”。"
             )
             user = f"""{material}
 
@@ -6181,6 +6206,22 @@ B：无关
             stage="branch_finalize",
         )
         summary = _clean_final_answer(output)
+        if not summary:
+            retry_branch = (
+                f"{user}\n"
+                "（注意：工具调用已结束，严禁输出 <tool_call> 标签，请直接用普通文本写出当前检索点的事实摘要并保留 [S#] 编号。）\n"
+                f"{node.retrieval_point}："
+            )
+            output = self._complete(
+                retry_branch,
+                max_tokens=min(
+                    self.settings.rwkv_summary_max_tokens,
+                    max(256, target_chars // 2),
+                ),
+                stage="branch_finalize",
+                thinking_override=False,
+            )
+            summary = _clean_final_answer(output)
         if not summary:
             raise SearchReaderError(
                 "branch_finalize", "RWKV returned an empty branch summary"
@@ -6978,6 +7019,20 @@ B：无关
                 f"final output budget reduced to {output_tokens} tokens to fit context"
             )
         answer = _clean_final_answer(output)
+        if not answer:
+            closeout_user = (
+                f"{answer_material}\n\n{user_source_index}\n\n问题：{answer_question}\n"
+                "注意：所有检索与工具调用均已结束，严禁输出 <tool_call> 标签。"
+                "请严格依据上方材料直接用 Markdown 正文作答，保留每条事实后的 [S#] 编号；"
+                "若材料与问题前提冲突，请直接引用 [S#] 指出错误前提；若某字段未提及，请如实说明材料未提及。\n回答："
+            )
+            output = self._complete(
+                closeout_user,
+                max_tokens=min(output_tokens, 2048),
+                stage="finalize",
+                thinking_override=False,
+            )
+            answer = _clean_final_answer(output)
         if not answer:
             raise SearchReaderError("read", "RWKV returned an empty final answer")
         if _contains_prompt_leakage(answer):

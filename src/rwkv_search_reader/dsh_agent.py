@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from .config import Settings
+from .documents import MarkdownPassage, limit_full_document_passages, rank_markdown_passages
 from .epoch_compress import DEFAULT_EPOCH_BUDGET_TOKENS, estimate_rwkv_tokens
 from .model_client import OpenAICompatibleClient
 from .models import Evidence, PipelineResult, SearchHit, SearchReaderError
@@ -81,6 +82,23 @@ DUPLICATE_RETRY_REMINDER = (
     "If one specific fact is still missing, call a tool with different arguments. Otherwise answer now."
 )
 
+DSH_NOTEBOOK_SEARCH_TOOL: dict[str, Any] = {
+    "name": "notebook_search",
+    "description": (
+        "Search the attached local Notebook documents by keywords and return matching "
+        "[S# | 本地资料] passages."
+    ),
+    "arguments": {"queries": "array of string"},
+}
+
+DSH_NOTEBOOK_READ_TOOL: dict[str, Any] = {
+    "name": "notebook_read",
+    "description": (
+        "Read the full text of a specific local Notebook passage by source_id (e.g. S1) or filename."
+    ),
+    "arguments": {"source_id": "Notebook source ID (e.g. S1) or filename"},
+}
+
 DSH_WEB_TOOLS_CATALOG: tuple[dict[str, Any], ...] = (
     {
         "name": "web_fetch",
@@ -100,6 +118,18 @@ DSH_WEB_TOOLS_CATALOG: tuple[dict[str, Any], ...] = (
         ),
         "arguments": {"reason": "brief complete user-facing response"},
     },
+)
+
+DSH_CLOSED_NOTEBOOK_TOOLS_CATALOG: tuple[dict[str, Any], ...] = (
+    DSH_NOTEBOOK_SEARCH_TOOL,
+    DSH_NOTEBOOK_READ_TOOL,
+    DSH_WEB_TOOLS_CATALOG[2],  # no_tool
+)
+
+DSH_HYBRID_NOTEBOOK_TOOLS_CATALOG: tuple[dict[str, Any], ...] = (
+    DSH_NOTEBOOK_SEARCH_TOOL,
+    DSH_NOTEBOOK_READ_TOOL,
+    *DSH_WEB_TOOLS_CATALOG,
 )
 
 DSH_STOP_TEXTS: tuple[str, ...] = ("</tool_call>", "<EOD>", "✿", "\nUser:", "\nSystem:")
@@ -279,6 +309,7 @@ def format_dsh_search_output(
     *,
     truncated: bool = False,
     summary: str = "",
+    include_source_ids: bool = False,
 ) -> str:
     """Port of `formatSearchOutput` in `deepseek-harness/packages/web/tool-web/src/search.ts`."""
 
@@ -302,15 +333,86 @@ def format_dsh_search_output(
             if h.published_date:
                 meta.append(f"({sanitize_untrusted_wire_text(h.published_date)})")
             suffix = f" — {' '.join(meta)}" if meta else ""
-            lines.append(f"- [{label}]({h.url}){suffix}")
+            sid_prefix = (
+                f"[{h.source_id} | 外部网页] "
+                if include_source_ids and getattr(h, "source_id", "")
+                else ""
+            )
+            lines.append(f"- {sid_prefix}[{label}]({h.url}){suffix}")
         parts.append("Sources:\n" + "\n".join(lines))
     elif not summary.strip():
         parts.append("No results found.")
     if truncated and hits:
         parts.append(f"(Showing the first {len(hits)} sources. Refine the query for more.)")
     if hits:
-        parts.append("Cite the relevant URLs above as markdown links in your answer.")
+        parts.append(
+            "Cite the relevant URLs (or [S#] source IDs when comparing with Notebook sources) in your answer."
+            if include_source_ids
+            else "Cite the relevant URLs above as markdown links in your answer."
+        )
     return "\n\n".join(parts)
+
+
+def render_dsh_notebook_context(
+    inline_hits: list[SearchHit],
+    all_passages: list[MarkdownPassage],
+    *,
+    fully_inlined: bool,
+    scope_mode: str,
+) -> str:
+    """Render provenance-tagged local Notebook sources for DSH Agent (shared by serving & v4 data)."""
+
+    blocks: list[str] = []
+    for h in inline_hits:
+        fname = h.retrieval_point or h.title.split("·")[0].strip() or "本地文档"
+        body = sanitize_untrusted_wire_text((h.content or h.snippet or "").strip()[:3200])
+        blocks.append(f"[{h.source_id} | 本地资料: {fname}] 标题：{sanitize_untrusted_wire_text(h.title)}\n{body}")
+
+    header_note = (
+        "Attached local Notebook sources (closed-book mode: external web_search/web_fetch are disabled; "
+        "rely strictly on these [S# | 本地资料] passages):"
+        if scope_mode == "sources_only"
+        else "Attached local Notebook sources ([S# | 本地资料]). Distinguish local drafts/notes from external [S# | 外部网页] results:"
+    )
+    rules = (
+        "Notebook grounding rules:\n"
+        "1. Every factual claim, number, or comparison taken from a source MUST cite its bracketed ID (e.g. [S1] or [S1][S2]). Never invent unmentioned parameters.\n"
+        "2. If the user's question assumes a false premise that contradicts a source (e.g. asking for a parameter of a feature the source explicitly says is unsupported), refute the false premise first citing [S#].\n"
+        "3. If a part of the user's message is an explicit non-execution task (e.g. translating/rewriting a sentence while asking not to search), complete that text transformation directly without searching for it."
+    )
+    extra_index = ""
+    if not fully_inlined and len(all_passages) > len(inline_hits):
+        doc_names = list(dict.fromkeys(p.filename for p in all_passages))
+        extra_index = (
+            f"\n(Showing {len(inline_hits)} of {len(all_passages)} Notebook chunks across "
+            f"{', '.join(doc_names[:8])}. Call notebook_search or notebook_read if another section is needed.)"
+        )
+    return f"{header_note}\n<notebook_sources>\n" + "\n\n".join(blocks) + f"\n</notebook_sources>{extra_index}\n\n{rules}"
+
+
+def format_dsh_notebook_search_output(hits: list[SearchHit]) -> str:
+    """Render `notebook_search` tool output (shared by serving & v4 data generation)."""
+
+    if not hits:
+        return "Local Notebook passages:\n\nNo matching passages found."
+    out_blocks = [
+        f"[{h.source_id} | 本地资料: {h.retrieval_point or h.title.split('·')[0].strip() or '本地文档'}] "
+        f"标题：{sanitize_untrusted_wire_text(h.title)}\n"
+        f"{sanitize_untrusted_wire_text((h.content or h.snippet or '')[:2400])}"
+        for h in hits
+    ]
+    return "Local Notebook passages:\n\n" + "\n\n".join(out_blocks)
+
+
+def format_dsh_notebook_read_output(hits: list[SearchHit]) -> str:
+    """Render `notebook_read` tool output (shared by serving & v4 data generation)."""
+
+    return "\n\n".join(
+        f"[{h.source_id} | 本地资料: {h.retrieval_point or h.title}] "
+        f"标题：{sanitize_untrusted_wire_text(h.title)}\n"
+        f"{sanitize_untrusted_wire_text((h.content or h.snippet or '')[:4800])}"
+        for h in hits[:3]
+    )
 
 
 def format_dsh_fetch_output(url: str, content: str, *, status_code: int = 200) -> str:
@@ -608,6 +710,10 @@ def parse_dsh_output(
             "search": "web_search",
             "fetch": "web_fetch",
             "read_url": "web_fetch",
+            "doc_search": "notebook_search",
+            "search_notebook": "notebook_search",
+            "doc_read": "notebook_read",
+            "read_notebook": "notebook_read",
         }
         canon_name = alias_map.get(lower_name, lower_name)
 
@@ -619,7 +725,7 @@ def parse_dsh_output(
                 "reasoning": reasoning,
             }
 
-        if canon_name == "web_search":
+        if canon_name in {"web_search", "notebook_search"}:
             queries_val = args.get("queries")
             if queries_val is None:
                 for alias in ("query", "q", "keywords", "search", "search_query"):
@@ -632,12 +738,26 @@ def parse_dsh_output(
                 queries_list = [str(x).strip() for x in queries_val if str(x).strip()]
             else:
                 queries_list = []
-            # Deduplicate preserving order, cap at 4 per DSH `WEB_SEARCH_MAX_QUERIES`
             deduped = list(dict.fromkeys(queries_list))[:4]
             return {
                 "kind": "tool",
-                "name": "web_search",
+                "name": canon_name,
                 "args": {"queries": deduped},
+                "reasoning": reasoning,
+            }
+
+        if canon_name == "notebook_read":
+            sid_val = (
+                args.get("source_id")
+                or args.get("id")
+                or args.get("filename")
+                or args.get("doc_id")
+                or ""
+            )
+            return {
+                "kind": "tool",
+                "name": "notebook_read",
+                "args": {"source_id": str(sid_val).strip()},
                 "reasoning": reasoning,
             }
 
@@ -994,6 +1114,8 @@ class DshWebAgent:
         *,
         session_id: str = "",
         conversation_history: list[dict[str, Any]] | None = None,
+        document_passages: list[MarkdownPassage] | None = None,
+        scope_mode: str = "auto",
         on_progress: Callable[[str, dict[str, object]], None] | None = None,
         on_delta: Callable[[str], None] | None = None,
         on_reasoning_delta: Callable[[str], None] | None = None,
@@ -1007,6 +1129,23 @@ class DshWebAgent:
         sources: list[SearchHit] = []
         source_by_url: dict[str, SearchHit] = {}
         model_calls: list[dict[str, object]] = []
+        clean_scope = str(scope_mode or "auto").strip().casefold()
+        if clean_scope not in {"auto", "sources_only", "sources_and_web", "web_only"}:
+            clean_scope = "auto"
+        local_passages = [] if clean_scope == "web_only" else list(document_passages or [])
+        if clean_scope == "sources_only" and not local_passages:
+            raise SearchReaderError(
+                "input",
+                "当前为「仅选中资料」闭卷模式，但尚未启用任何笔记本资料。请在左侧添加/勾选资料，或切换为联网模式。",
+            )
+
+        # Check explicit non-execution meta-instruction (e.g. "不要检索，只把这句话翻译成英文：...")
+        from .reader import _explicit_non_execution_direct_task
+
+        is_pure_non_exec = bool(_explicit_non_execution_direct_task(question))
+        if is_pure_non_exec:
+            local_passages = []
+            clean_scope = "auto"
 
         def emit(stage: str, detail: dict[str, object]) -> None:
             at_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -1035,11 +1174,44 @@ class DshWebAgent:
             else date_line
         )
         use_thinking = self.settings.rwkv_thinking_mode != "off"
-        sys_text = render_dsh_system_prompt(
-            thinking=use_thinking,
-            task_contract=task_contract,
-            date_line=date_line,
-        )
+        total_local_chars = sum(len(p.content) for p in local_passages) if local_passages else 0
+        fully_inlined = bool(local_passages) and len(local_passages) <= 10 and total_local_chars <= 14000
+        if local_passages:
+            active_tools = (
+                DSH_CLOSED_NOTEBOOK_TOOLS_CATALOG
+                if clean_scope == "sources_only"
+                else (DSH_WEB_TOOLS_CATALOG if fully_inlined else DSH_HYBRID_NOTEBOOK_TOOLS_CATALOG)
+            )
+            nb_contract = (
+                "Closed-book Notebook mode: web_search and web_fetch are disabled. Answer strictly using the attached [S# | 本地资料] passages and cite [S#]."
+                if clean_scope == "sources_only"
+                else (
+                    "Hybrid Notebook mode: all attached [S# | 本地资料] passages are already provided in full below (no local read tool is needed); use web_search and web_fetch directly to verify external standards or live web facts, and cite exact [S#] IDs for both local and web sources."
+                    if fully_inlined
+                    else "Hybrid Notebook mode: compare attached [S# | 本地资料] passages with external [S# | 外部网页] search results when verification or external facts are requested, citing exact [S#] IDs."
+                )
+                if clean_scope == "sources_and_web"
+                else ""
+            )
+            combined_contract = "\n".join(x for x in (task_contract, nb_contract) if x).strip()
+            sys_text = render_dsh_system_prompt(
+                thinking=use_thinking,
+                task_contract=combined_contract,
+                date_line=date_line,
+                tools=active_tools,
+            )
+        else:
+            web_only_contract = (
+                "Open-web verification mode: call web_search to verify factual, historical, entity, or multi-hop claims from authoritative web sources before answering; do not rely on unverified parametric memory."
+                if (clean_scope == "web_only" and not is_pure_non_exec)
+                else ""
+            )
+            combined_contract = "\n".join(x for x in (task_contract, web_only_contract) if x).strip()
+            sys_text = render_dsh_system_prompt(
+                thinking=use_thinking,
+                task_contract=combined_contract,
+                date_line=date_line,
+            )
         system_entry = {"role": "system", "text": sys_text}
 
         history_items: list[dict[str, Any]] = []
@@ -1049,7 +1221,6 @@ class DshWebAgent:
             if q_prev and a_prev:
                 history_items.append({"kind": "user", "text": q_prev})
                 history_items.append({"kind": "assistant", "text": a_prev})
-        history_items.append({"kind": "user", "text": question})
 
         def register_hit(hit: SearchHit) -> SearchHit:
             norm = normalize_url(hit.url) or hit.url
@@ -1078,6 +1249,53 @@ class DshWebAgent:
             source_by_url[key] = hit
             return hit
 
+        if local_passages:
+            total_local_chars = sum(len(p.content) for p in local_passages)
+            fully_inlined = len(local_passages) <= 10 and total_local_chars <= 14000
+            initial_passages = (
+                local_passages
+                if fully_inlined
+                else rank_markdown_passages(question, local_passages, 6)
+                or limit_full_document_passages(local_passages, 6)
+            )
+            inline_hits: list[SearchHit] = []
+            for p in initial_passages:
+                h = register_hit(
+                    SearchHit(
+                        title=p.title,
+                        url=p.url,
+                        content=p.content,
+                        snippet=p.content[:420],
+                        provider="local-markdown",
+                        score=1.0,
+                        retrieval_point=p.filename,
+                        canonical_url=p.source_url,
+                    )
+                )
+                inline_hits.append(h)
+            emit(
+                "documents_found",
+                {
+                    "document_count": len({p.document_id for p in local_passages}),
+                    "source_count": len(inline_hits),
+                    "sources": [
+                        {"source_id": h.source_id, "title": h.title, "url": h.url, "score": h.score}
+                        for h in inline_hits
+                    ],
+                },
+            )
+            if on_sources is not None and sources:
+                on_sources(list(sources))
+            nb_ctx = render_dsh_notebook_context(
+                inline_hits,
+                local_passages,
+                fully_inlined=fully_inlined,
+                scope_mode=clean_scope,
+            )
+            history_items.append({"kind": "user", "text": f"{nb_ctx}\n\nUser request:\n{question}"})
+        else:
+            history_items.append({"kind": "user", "text": question})
+
         terminal_search_error: str | None = None
 
         def _is_terminal_search_error(msg: str) -> bool:
@@ -1097,6 +1315,72 @@ class DshWebAgent:
 
         def execute_dsh_tool(name: str, args: dict[str, Any]) -> tuple[str, bool]:
             nonlocal terminal_search_error
+            if name in {"web_search", "web_fetch"} and clean_scope == "sources_only":
+                return (
+                    f"{name} is disabled in closed-book (sources_only) Notebook mode. "
+                    "Answer strictly using the attached [S# | 本地资料] passages (or call notebook_search / notebook_read).",
+                    False,
+                )
+
+            if name == "notebook_search":
+                if not local_passages:
+                    return "No local Notebook sources are attached.", False
+                q_list = [str(x).strip() for x in (args.get("queries") or []) if str(x).strip()]
+                q_joined = " ".join(q_list).strip() or question
+                matched = rank_markdown_passages(q_joined, local_passages, 6) or limit_full_document_passages(local_passages, 6)
+                matched_hits: list[SearchHit] = []
+                for p in matched:
+                    h = register_hit(
+                        SearchHit(
+                            title=p.title,
+                            url=p.url,
+                            content=p.content,
+                            snippet=p.content[:420],
+                            provider="local-markdown",
+                            score=1.0,
+                            retrieval_point=p.filename,
+                            canonical_url=p.source_url,
+                        )
+                    )
+                    matched_hits.append(h)
+                if on_sources is not None and sources:
+                    on_sources(list(sources))
+                return format_dsh_notebook_search_output(matched_hits), True
+
+            if name == "notebook_read":
+                if not local_passages:
+                    return "No local Notebook sources are attached.", False
+                target_sid = str(args.get("source_id") or "").strip()
+                target_up = target_sid.upper()
+                chosen_hits = [
+                    s for s in sources
+                    if s.provider == "local-markdown"
+                    and (s.source_id.upper() == target_up or target_sid.casefold() in s.title.casefold())
+                ]
+                if not chosen_hits:
+                    matched_p = [
+                        p for p in local_passages
+                        if target_sid.casefold() in p.filename.casefold() or target_sid.casefold() in p.title.casefold()
+                    ] or local_passages[:2]
+                    for p in matched_p[:2]:
+                        chosen_hits.append(
+                            register_hit(
+                                SearchHit(
+                                    title=p.title,
+                                    url=p.url,
+                                    content=p.content,
+                                    snippet=p.content[:420],
+                                    provider="local-markdown",
+                                    score=1.0,
+                                    retrieval_point=p.filename,
+                                    canonical_url=p.source_url,
+                                )
+                            )
+                        )
+                if on_sources is not None and sources:
+                    on_sources(list(sources))
+                return format_dsh_notebook_read_output(chosen_hits), True
+
             if name == "web_search":
                 q_list = [str(x).strip() for x in (args.get("queries") or []) if str(x).strip()]
                 if not q_list:
@@ -1194,7 +1478,11 @@ class DshWebAgent:
                     )
                 if on_sources is not None and sources:
                     on_sources(list(sources))
-                return format_dsh_search_output(merged_hits, truncated=truncated), True
+                return format_dsh_search_output(
+                    merged_hits,
+                    truncated=truncated,
+                    include_source_ids=bool(local_passages),
+                ), True
 
             if name == "web_fetch":
                 url = normalize_url(str(args.get("url") or "").strip())
@@ -1266,7 +1554,14 @@ class DshWebAgent:
                     on_sources(list(sources))
                 return format_dsh_fetch_output(url, content, status_code=200), True
 
-            return f"Unknown tool '{name}'. Available tools: web_search, web_fetch.", False
+            avail = (
+                "notebook_search, notebook_read"
+                if clean_scope == "sources_only"
+                else "notebook_search, notebook_read, web_search, web_fetch"
+                if local_passages
+                else "web_search, web_fetch"
+            )
+            return f"Unknown tool '{name}'. Available tools: {avail}.", False
 
         success_keys: set[str] = set()
         failed_keys: set[str] = set()
@@ -1711,6 +2006,15 @@ class DshWebAgent:
                 },
             )
 
+        if not sources:
+            ret_mode = "direct"
+        elif local_passages and not queries and all(s.provider == "local-markdown" for s in sources):
+            ret_mode = "document"
+        elif local_passages:
+            ret_mode = "document+dsh-native"
+        else:
+            ret_mode = "dsh-native"
+
         return PipelineResult(
             request_id=request_id,
             session_id=session_id,
@@ -1719,8 +2023,8 @@ class DshWebAgent:
             queries=queries,
             sources=sources,
             evidence=evidence,
-            retrieval_mode="direct" if not sources else "dsh-native",
-            search_provider=self.provider.name,
+            retrieval_mode=ret_mode,
+            search_provider="" if ret_mode in {"direct", "document"} else self.provider.name,
             reader_mode=DSH_WIRE_VERSION,
             degraded=bool(warnings),
             warnings=warnings,

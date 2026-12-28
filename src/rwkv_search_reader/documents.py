@@ -30,6 +30,7 @@ class MarkdownPassage:
     ordinal: int
     heading: str
     content: str
+    source_url: str = ""
 
     @property
     def title(self) -> str:
@@ -313,6 +314,23 @@ def prepare_document(
             raise ValueError(f"document exceeds {max_markdown_bytes} bytes")
         return PreparedDocument(clean_name, clean_content, encoded, "text/markdown")
 
+    if suffix == "txt":
+        clean_content = (
+            str(content or "").replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        )
+        if not clean_content and content_base64:
+            try:
+                raw_txt = base64.b64decode(content_base64, validate=True)
+                clean_content = raw_txt.decode("utf-8", errors="replace").replace("\x00", "").strip()
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("text content is not valid base64") from exc
+        if not clean_content:
+            raise ValueError("document is empty")
+        encoded = clean_content.encode("utf-8")
+        if len(encoded) > max_markdown_bytes:
+            raise ValueError(f"document exceeds {max_markdown_bytes} bytes")
+        return PreparedDocument(clean_name, clean_content, encoded, "text/plain")
+
     if suffix != "pdf":
         raise ValueError("only Markdown and PDF documents are supported")
     if not content_base64:
@@ -484,6 +502,26 @@ def _even_sample(rows: list[MarkdownPassage], count: int) -> list[MarkdownPassag
     }
     return [rows[index] for index in sorted(indexes)]
 
+
+def rank_markdown_passages(
+    query: str, passages: list[MarkdownPassage], limit: int
+) -> list[MarkdownPassage]:
+    if not passages or limit <= 0:
+        return []
+    if _BROAD_DOCUMENT_RE.search(str(query or "")):
+        by_document: dict[str, list[MarkdownPassage]] = {}
+        for passage in passages:
+            by_document.setdefault(passage.document_id, []).append(passage)
+        allocation = max(1, math.ceil(limit / max(1, len(by_document))))
+        samples = [_even_sample(rows, allocation) for rows in by_document.values()]
+        selected: list[MarkdownPassage] = []
+        for position in range(allocation):
+            for rows in samples:
+                if position < len(rows):
+                    selected.append(rows[position])
+                if len(selected) >= limit:
+                    return selected
+        return selected
 
 def rank_markdown_passages(
     query: str, passages: list[MarkdownPassage], limit: int
