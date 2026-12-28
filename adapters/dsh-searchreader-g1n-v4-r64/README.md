@@ -1,6 +1,6 @@
 # SearchReader v4 NoRA Adapter (`dsh-searchreader-g1n-v4-r64`)
 
-本目录记录 `RWKV-SearchReader` 面向 **Research Notebook 工作台与 Parallel Studio 并发研读工坊**（`feat/notebook-studio` 分支）训练的 **RWKV-7 G1N 7.2B (`ctx65536`) v4 单文件 NoRA 适配器**元数据、SHA-256 校验指纹、四套留出基准评测结果，以及针对 **`rwkv_lightning_cuda`** 与 **`irwkv`** 的分别部署指南（外部使用者无需自行训练）。
+本目录记录 `RWKV-SearchReader` 面向 **Research Notebook 工作台与 Parallel Studio 并发研读工坊**（`main` 默认主线）训练的 **RWKV-7 G1N 7.2B (`ctx65536`) v4 单文件 NoRA 适配器**元数据、SHA-256 校验指纹、公开检索榜单与四套留出基准评测结果，以及针对 **`rwkv_lightning_cuda`** 与 **`irwkv`** 的分别部署指南（外部使用者无需自行训练）。
 
 ## Hugging Face 官方托管地址（含自动镜像回退）
 
@@ -16,7 +16,7 @@
 
 ### 1. 650 题严格留出路由与对抗安全评测 + 改造前 12 题实机端到端
 
-| 评测维度 | G1N 7.2B Base | `v3` NoRA (`main`) | **`v4` NoRA (`feat/notebook-studio`)** |
+| 评测维度 | G1N 7.2B Base | `v3` NoRA | **`v4` NoRA (`main` 默认)** |
 |---|---:|---:|---:|
 | **DSH 路由全集 (594 题)** | 71.72% | 88.89% | **91.41%**（Precision `95.64%`，F1 `0.9116`） |
 | ├ DSH 单轮路由 (485 题) | 72.99% | 92.78% | **93.40%**（免搜特异度 `98.31%`） |

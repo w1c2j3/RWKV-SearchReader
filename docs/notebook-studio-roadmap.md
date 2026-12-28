@@ -1,6 +1,6 @@
 # Research Notebook 工作台与 Parallel Studio 演进状态（已完成 vs 未完成清单）
 
-更新时间：2026-12-27（对应分支：`feat/notebook-studio`，配套权重：[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) 中的 `rwkv7-g1n-7.2b-searchreader-v4-nora-r64-adapter.pth`）。
+更新时间：2026-12-28（对应分支：`main`，配套权重：[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) 中的 `rwkv7-g1n-7.2b-searchreader-v4-nora-r64-adapter.pth`）。
 
 本文档如实记录本分支从通用检索问答向 **Source-Centric Research Notebook（以资料源为中心的研究工作台）+ Parallel Studio（并发研读工坊）** 演进过程中**当前已完成并实机验收的能力**，以及**尚未完成的功能与下一步路线图**。
 

@@ -1201,9 +1201,15 @@ class DshWebAgent:
                 tools=active_tools,
             )
         else:
+            web_only_contract = (
+                "Open-web verification mode: call web_search to verify factual, historical, entity, or multi-hop claims from authoritative web sources before answering; do not rely on unverified parametric memory."
+                if (clean_scope == "web_only" and not is_pure_non_exec)
+                else ""
+            )
+            combined_contract = "\n".join(x for x in (task_contract, web_only_contract) if x).strip()
             sys_text = render_dsh_system_prompt(
                 thinking=use_thinking,
-                task_contract=task_contract,
+                task_contract=combined_contract,
                 date_line=date_line,
             )
         system_entry = {"role": "system", "text": sys_text}

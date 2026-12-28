@@ -1,13 +1,27 @@
-# RWKV SearchReader · Research Notebook & Parallel Studio (`feat/notebook-studio`)
+# RWKV SearchReader · Research Notebook & Parallel Studio
 
 基于 **RWKV-7 G1N 7.2B（`ctx65536` 纯续写）**、**SearchReader v4 NoRA 检索与研读适配器（`r=64`）** 与 **DeepSeek Search & Fetch API** 的**以资料源为中心的研究工作台（Research Notebook）与并发研读工坊（Parallel Studio）**。
 
 提供**冷碳暗色 / 冷铝亮色双主题三栏式 Web 研究工作台**、`/agents` 执行追踪视图、全功能终端 CLI（`ask / notebook / source / studio / note`）、同步 / 流式 HTTP 接口以及面向 RWKV Chat 的异步任务队列 API。
 
-> **分支说明**：
-> - `main` 分支：提供 `v3` 检索问答稳定基线（配套 `rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth`）；
-> - **`feat/notebook-studio` 分支（当前分支）**：在保留全部零误搜路由与联网核验能力（650 题留出集 `DSH` 路由准确率进一步升至 **`91.41%`**、免搜特异度 **`95.89%`**）的同时，演进为 **三栏式 Research Notebook 工作台 + Parallel Studio 并发研读工坊**（配套 `rwkv7-g1n-7.2b-searchreader-v4-nora-r64-adapter.pth`）。
-> - 当前已完成能力与尚未完成的下一阶段路线图详见 **[Research Notebook 与 Parallel Studio 演进状态（已完成 vs 未完成清单）](docs/notebook-studio-roadmap.md)**。
+---
+
+## ⚠️ 必读警告：官方指定推理后端与 NoRA 权重所在地
+
+> [!WARNING]
+> ### 1. NoRA 权重与官方基座下载所在地（Hugging Face）
+> - **官方 NoRA 适配器仓库**：**[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)**
+>   - **默认主权重（`main`）**：`rwkv7-g1n-7.2b-searchreader-v4-nora-r64-adapter.pth`（`288.13 MiB`，SHA-256: `ba0b76e65d41497bb1ab893c7f558f031d534b1a8fd13d54f4e5207fc3fee8b3`）
+>   - **历史兼容权重**：`rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth`（`288.13 MiB`，SHA-256: `34b2c0f2a791e8a1173c73c4ce59313893061b79cfec611580e578a22eb503af`）
+> - **必须配套的官方基座模型**：**[`BlinkDL/rwkv7-g1`](https://huggingface.co/BlinkDL/rwkv7-g1)** 中的 **`rwkv7-g1n-7.2b-20261212-ctx65536.pth`**（严禁挂载到其他尺寸或旧版基座）
+>
+> ### 2. 必须使用的两套官方 RWKV-7 推理端及加载红线
+> - **推理端一（推荐首选）：[`rwkv_lightning_cuda`](https://github.com/Alic-Li/rwkv_lightning_cuda)**
+>   - 原生支持 **离线无损合模零开销直载**（运行 `bash scripts/setup.sh` 一键自动下载合模），也支持 **`POST /v1/adapters` 免重启热挂载 NoRA**（兼容 BF16 `.pth` 与 W8A16 `.w8a16` 量化权重；**热挂载 `r=64` 适配器必须设置 `RWKV_ADAPTER_STAGING_MIB=512`**）。
+> - **推理端二：[`irwkv`](https://github.com/rwkv-org/irwkv)（⚠️ 严禁直接加载未合并的 NoRA 权重！）**
+>   - `irwkv` 仅加载 `transformers-rwkv` Safetensors 目录，**不支持直接挂载单文件 `.pth` NoRA 适配器！使用 `irwkv` 前必须先将 NoRA 离线合并回基座 `.pth`（`scripts/merge_dsh_nora.py` 或 `rwkv_peft_weight_merge --method nora`），再经 `rwkv_pth2st.py` 转换为 Safetensors 目录后启动 `irwkv serve`！**
+
+> 当前已完成能力与下一阶段演进清单详见 **[Research Notebook 与 Parallel Studio 演进状态（已完成 vs 未完成清单）](docs/notebook-studio-roadmap.md)**。
 
 ```text
 研究本资料库 (.md / .pdf / 抓取固化 URL / 勾选范围) + 用户请求
@@ -62,19 +76,43 @@
 
 ---
 
-## 官方 NoRA 权重与四套严格留出实机评测
+## 官方 NoRA 权重与公开榜单 / 严格留出实机评测
 
 训练完成的单文件 `v4` NoRA 适配器已公开托管于 Hugging Face 组织仓库 **[`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA)**（遵循“不记忆世界知识，专精检索决策、证据归属、反事实服从与结构化整理”原则，外部使用者**无需重新训练**）：
 
 | 资产 | 文件名 | 大小 | SHA-256 |
 |---|---|---:|---|
 | **官方基座模型** | [`BlinkDL/rwkv7-g1`](https://huggingface.co/BlinkDL/rwkv7-g1) / `rwkv7-g1n-7.2b-20261212-ctx65536.pth` | `13.41 GiB` | `af28887bda33f82a7432e0fcdadd63a9c67ff2690936dc967696c9873cece974` |
-| **v4 NoRA 适配器（本分支默认）** | [`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) / `rwkv7-g1n-7.2b-searchreader-v4-nora-r64-adapter.pth` | `288.13 MiB` | `ba0b76e65d41497bb1ab893c7f558f031d534b1a8fd13d54f4e5207fc3fee8b3` |
-| **v3 NoRA 适配器（`main` 稳定版）** | [`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) / `rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth` | `288.13 MiB` | `34b2c0f2a791e8a1173c73c4ce59313893061b79cfec611580e578a22eb503af` |
+| **v4 NoRA 适配器（默认推荐）** | [`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) / `rwkv7-g1n-7.2b-searchreader-v4-nora-r64-adapter.pth` | `288.13 MiB` | `ba0b76e65d41497bb1ab893c7f558f031d534b1a8fd13d54f4e5207fc3fee8b3` |
+| **v3 NoRA 适配器（兼容归档）** | [`RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA`](https://huggingface.co/RWKV-Agent-Lab/RWKV7-G1n-7.2B-SearchReader-NoRA) / `rwkv7-g1n-7.2b-searchreader-v3-nora-r64-adapter.pth` | `288.13 MiB` | `34b2c0f2a791e8a1173c73c4ce59313893061b79cfec611580e578a22eb503af` |
 
-### 1. 650 题严格留出路由与对抗安全评测 + 改造前 12 题实机回归
+### 1. 公开检索与多跳问答基准零污染实机盲测（`Chinese-SimpleQA` & `Bamboogle`）
 
-| 评测维度 | G1N 7.2B Base | `v3` NoRA (`main`) | **`v4` NoRA (本分支)** | 相对 Base 提升 |
+> **零数据污染说明**：`v4` NoRA 权重在公开评测集拉取前已冻结发布于 Hugging Face（与 `OpenStellarTeam/Chinese-SimpleQA` 及 `Bamboogle` 校验 **`0` 原题重叠**；评测仅向模型输入 `question`，不传入任何参考 `urls`）。`Chinese-SimpleQA` 采用固定随机种子（`seed=20261227`）覆盖全部 6 大一级领域与全部 99 个二级子类的 **400 题等比分层盲测集**（官方 SimpleQA 三分类评分：`Correct` / `CGA` / `F-score` + 严格子串 `SubEM`）；`Bamboogle` 采用 **125 题全量两跳抗捷径测试集**。
+
+| 公开评测基准 | `G1N 7.2B Base`（纯闭卷） | `G1N 7.2B Raw Base + DSH`（无 NoRA） | **`G1N 7.2B + v4 NoRA`（`web_only` 纯联网核实）** | 相对闭卷 Base 提升 |
+|---|---:|---:|---:|---:|
+| **`Chinese-SimpleQA`（400 题分层盲测 · `F-score`）** | 30.50% | — | **77.31%**（`Correct 76.25%` · `CGA 78.41%`；已检索子集 `85.07%`） | **+46.81 pp** |
+| └ `Chinese-SimpleQA` 严格子串匹配（`SubEM`） | 27.25% | — | **65.75%** | **+38.50 pp** |
+| **`Bamboogle`（125 题全量两跳 · `Cover-EM / SubEM`）** | 34.40% | 40.00% | **52.00%**（证据召回率 `74.40%`） | **+17.60 pp** |
+| └ `Bamboogle` 官方三分类 Judge（`Acc` / `CGA`） | 37.60% / 37.60% | 46.40% / 48.74% | **54.40% / 60.71%**（`auto` 路由 `F-score 57.38%`，阅读误读较裸基座降 `3×`） | **+16.80 / +23.11 pp** |
+
+<details>
+<summary><b>展开查看 <code>Chinese-SimpleQA</code> 六大一级领域细分表现（纯闭卷 Base vs <code>v4 NoRA</code> 纯联网核实）</b></summary>
+
+| 一级领域（覆盖全部 99 子类） | 题数 | `G1N 7.2B Base` 闭卷 `F-score` | **`v4 NoRA` `Correct %`** | **`v4 NoRA` `CGA %`** | **`v4 NoRA` `F-score`** | 提升幅度 |
+|---|---:|---:|---:|---:|---:|---:|
+| **生活、艺术与文化** | 80 | 18.75% | **83.75%** | **84.81%** | **84.28%** | **+65.53 pp** |
+| **人文与社会科学** | 81 | 39.51% | **80.25%** | **83.33%** | **81.76%** | **+42.25 pp** |
+| **中华文化** | 44 | 29.55% | **75.00%** | **78.57%** | **76.74%** | **+47.19 pp** |
+| **工程、技术与应用科学** | 64 | 35.94% | **76.56%** | **76.56%** | **76.56%** | **+40.62 pp** |
+| **社会** | 60 | 33.33% | **71.67%** | **74.14%** | **72.88%** | **+39.55 pp** |
+| **自然与自然科学** | 71 | 26.76% | **67.61%** | **70.59%** | **69.06%** | **+42.30 pp** |
+</details>
+
+### 2. 650 题严格留出路由与对抗安全评测 + 改造前 12 题实机回归
+
+| 评测维度 | G1N 7.2B Base | `v3` NoRA | **`v4` NoRA (当前默认)** | 相对 Base 提升 |
 |---|---:|---:|---:|---:|
 | **DSH 路由全集 (594 题)** | 71.72% (105 errs) | 88.89% | **91.41%**（F1 `0.9116`，Precision `95.64%`） | **+19.69 pp** |
 | ├ DSH 单轮路由 (485 题) | 72.99% | 92.78% | **93.40%**（免搜特异度 `98.31%`） | **+20.41 pp** |
@@ -88,9 +126,9 @@
 | **流式端到端 Pipeline (4 题，含原天气翻译题)** | 3/4 | **4/4 (0 HTTP 400)** | **4/4 (0 HTTP 400)** | **全通过** |
 | **改造前 12 题实机端到端 (`Pipeline` / `DSH`)** | — | 10/12 / **12/12** | **12/12 (100%)** / 11/12 | **Pipeline 满分** |
 
-### 2. Research Notebook & Parallel Studio 七大维度 + 大型笔记本评测
+### 3. Research Notebook & Parallel Studio 七大维度 + 大型笔记本评测
 
-| 研读与工坊评测维度 | G1N 7.2B Base | `v3` NoRA | **`v4` NoRA (本分支)** |
+| 研读与工坊评测维度 | G1N 7.2B Base | `v3` NoRA | **`v4` NoRA (当前默认)** |
 |---|---:|---:|---:|
 | **Dim 1** 闭卷抗幻觉与反事实服从 (`sources_only`) | 4/5 | 4/5 | **4/5**（反常识端口、跨版冲突、虚假前提驳斥全过） |
 | **Dim 2** 本地资料 + 实时联网交叉核查 (`sources_and_web`) | 1/2 | 1/2 | **2/2 (100%，截断摘要自动补 `web_fetch`)** |
@@ -106,7 +144,7 @@
 ## 一键准备与快速启动
 
 ```bash
-git clone -b feat/notebook-studio https://github.com/w1c2j3/RWKV-SearchReader.git
+git clone https://github.com/w1c2j3/RWKV-SearchReader.git
 cd RWKV-SearchReader
 DEEPSEEK_API_KEY=sk-your-deepseek-key bash scripts/setup.sh
 ```
@@ -269,8 +307,8 @@ uv run pytest --ignore=tests/test_pdf_evaluation.py -q
 ## 文档索引
 
 - [Research Notebook 与 Parallel Studio 演进状态（已完成 vs 未完成清单）](docs/notebook-studio-roadmap.md)
-- [SearchReader v4 NoRA 权重部署说明（Notebook & Studio 版）](adapters/dsh-searchreader-g1n-v4-r64/README.md)
-- [SearchReader v3 NoRA 权重部署说明（`main` 稳定版）](adapters/dsh-searchreader-g1n-v3-r64/README.md)
+- [SearchReader v4 NoRA 权重部署说明（当前默认）](adapters/dsh-searchreader-g1n-v4-r64/README.md)
+- [SearchReader v3 NoRA 权重部署说明（历史兼容归档）](adapters/dsh-searchreader-g1n-v3-r64/README.md)
 - [纯续写与因果工坊提示词规范](PROMPTS.md)
 - [RWKV Chat API 使用说明](docs/API-使用说明.md)
 - [服务器部署、NoRA 合模/热挂载与公网转发架构](docs/server-gpu3.md)
